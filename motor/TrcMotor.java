@@ -716,7 +716,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
      */
     public double convertPositionToScaledUnits(double pos)
     {
-        return pos*sensorScale - zeroPosition + sensorOffset;
+        return (pos - sensorZeroOffset)*sensorScale - zeroPosition + sensorOffset;
     }   //convertPositionToScaledUnits
 
     /**
@@ -727,7 +727,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
      */
     public double convertPositionToSensorUnits(double pos)
     {
-        return (pos - sensorOffset + zeroPosition)/sensorScale;
+        return (pos - sensorOffset + zeroPosition)/sensorScale + sensorZeroOffset;
     }   //convertPositionToSensorUnits
 
     //
@@ -1258,10 +1258,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         }
         else
         {
-            // Motor controllers do support scale but not offset. It's easier for us to just simulate it here.
-            this.sensorScale = scale;
-            this.sensorOffset = offset;
-            this.sensorZeroOffset = zeroOffset;
+            setMotorSensorScaleAndOffset(scale, offset, zeroOffset);
         }
     }   //setPositionSensorScaleAndOffset
 
@@ -1275,6 +1272,38 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     {
         setPositionSensorScaleAndOffset(scale, offset, 0.0);
     }   //setPositionSensorScaleAndOffset
+
+    /**
+     * This method sets the scale and offset for translating the motor controller's own position units to real world
+     * units. Unlike setPositionSensorScaleAndOffset, it always applies to the motor controller even when an external
+     * encoder exists. This is for motors that do native position control in their own units while an external
+     * encoder provides position feedback (e.g. a positional servo with an external encoder), so that position
+     * targets are converted to the motor's native units. The external encoder must be scaled to the same real world
+     * units with setPositionSensorScaleAndOffset.
+     *
+     * @param scale specifies scale factor to multiply the motor position.
+     * @param offset specifies offset added to the scaled motor position.
+     * @param zeroOffset specifies the zero offset in motor units.
+     */
+    public void setMotorSensorScaleAndOffset(double scale, double offset, double zeroOffset)
+    {
+        // Motor controllers do support scale but not offset. It's easier for us to just simulate it here.
+        this.sensorScale = scale;
+        this.sensorOffset = offset;
+        this.sensorZeroOffset = zeroOffset;
+    }   //setMotorSensorScaleAndOffset
+
+    /**
+     * This method sets the scale and offset for translating the motor controller's own position units to real world
+     * units, even when an external encoder exists.
+     *
+     * @param scale specifies scale factor to multiply the motor position.
+     * @param offset specifies offset added to the scaled motor position.
+     */
+    public void setMotorSensorScaleAndOffset(double scale, double offset)
+    {
+        setMotorSensorScaleAndOffset(scale, offset, 0.0);
+    }   //setMotorSensorScaleAndOffset
 
     /**
      * This method returns the external encoder used by the motor.
