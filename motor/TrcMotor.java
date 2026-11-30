@@ -1412,8 +1412,9 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             if (hardware)
             {
                 resetMotorPosition(position);
-                // Hardware now holds the position, so no software zero adjustment.
-                zeroPosition = 0.0;
+                // Hardware now holds the position. Cancel sensorZeroOffset so both branches give position*scale +
+                // offset.
+                zeroPosition = -sensorZeroOffset*sensorScale;
             }
             else
             {

@@ -476,14 +476,20 @@ public abstract class TrcServoMotor extends TrcMotor
     }   //setMotorFwdSoftPositionLimit
 
     /**
-     * This method stores the position PID coefficients. The servo's internal loop is not tunable; this only allows
-     * setPositionPidParameters to set the on-target tolerance.
+     * This method stores the position PID coefficients. The servo's internal position loop is not tunable, so the
+     * coefficients are not used. Position PidParams for a servo motor only need the on-target tolerance and
+     * useSoftwarePid set to false; a warning is logged if coefficients are provided because they have no effect.
      *
-     * @param pidCoeffs specifies the PID coefficients to set.
+     * @param pidCoeffs specifies the PID coefficients to set, should be null.
      */
     @Override
     public void setMotorPositionPidCoefficients(TrcPidController.PidCoefficients pidCoeffs)
     {
+        if (pidCoeffs != null)
+        {
+            tracer.traceWarn(
+                instanceName, "Servo has internal position control, PID coefficients are ignored (%s).", pidCoeffs);
+        }
         posPidCoeffs = pidCoeffs;
     }   //setMotorPositionPidCoefficients
 
