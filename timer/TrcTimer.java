@@ -268,15 +268,19 @@ public class TrcTimer
     }   //isActive
 
     /**
-     * This method is called when the timer has expired.
+     * This method is called by the timer thread when the timer has expired.
+     *
+     * @param expiredTimeInMsec specifies the expired time that the timer thread found expired. If the timer has been
+     *        re-armed since, its expired time differs and this call is ignored: the re-armed timer is still in the
+     *        timer list.
      */
-    private void setExpired()
+    private void setExpired(long expiredTimeInMsec)
     {
         TrcEvent event;
 
         synchronized (state)
         {
-            if (!state.canceled.get())
+            if (!state.canceled.get() && state.expiredTimeInMsec.get() == expiredTimeInMsec)
             {
                 state.expiredTimeInMsec.set(0);
                 state.expired.set(true);
@@ -286,7 +290,7 @@ public class TrcTimer
             }
             else
             {
-                // Timer was canceled, event would have been notified already.
+                // Timer was canceled (event would have been notified already) or re-armed.
                 event = null;
             }
         }
@@ -306,8 +310,6 @@ public class TrcTimer
     private static final ArrayList<TrcTimer> timerList = new ArrayList<>();
     private static Thread timerThread = null;
     private static volatile boolean shuttingDown = false;
-    private static volatile TrcTimer nextTimerToExpire = null;
-    private static volatile TrcTimer preemptingTimer = null;
 
     /**
      * This method is called at the start of a competition mode to set the mode start timestamp so that
@@ -356,10 +358,10 @@ public class TrcTimer
     }   //getCurrentTime
 
     /**
-     * This method returns the nano second timestamp since a fixed arbitrary time referenced by the Java VM.
+     * This method returns the nanosecond timestamp since a fixed arbitrary time referenced by the Java VM.
      * Note: this is not epoch time so it is not interchangeable with the time returned from getCurrentTime().
      *
-     * @return current time in nano second.
+     * @return current time in nanosecond.
      */
     public static long getNanoTime()
     {
@@ -423,7 +425,8 @@ public class TrcTimer
     }   //sleep
 
     /**
-     * This method adds the timer to the timer list in the order of expiration.
+     * This method adds the timer to the timer list in the order of expiration and wakes up the timer thread so it
+     * recomputes how long to wait. If the timer is already in the list (re-armed), it is moved to its new position.
      *
      * @param timer specifies the timer to be added to the list.
      */
@@ -433,49 +436,35 @@ public class TrcTimer
 
         synchronized (timerList)
         {
-            if (nextTimerToExpire != null && expiredTimeInMsec < nextTimerToExpire.getExpiredTimeInMsec())
-            {
-                staticTracer.traceDebug(moduleName, "Adding timer " + timer + " preempting " + nextTimerToExpire + ".");
-                //
-                // The added new timer expires sooner than the one we are sleeping on. Let's interrupt its sleep and
-                // process this one first.
-                //
-                preemptingTimer = timer;
-                timerThread.interrupt();
-            }
-            else
-            {
-                // Default to end of list in case this timer is the last in the list or the only one in the list.
-                int position = timerList.size();
+            timerList.remove(timer);
+            // Default to end of list in case this timer is the last in the list or the only one in the list.
+            int position = timerList.size();
 
-                for (int i = 0; i < timerList.size(); i++)
+            for (int i = 0; i < timerList.size(); i++)
+            {
+                if (expiredTimeInMsec < timerList.get(i).getExpiredTimeInMsec())
                 {
-                    if (expiredTimeInMsec < timerList.get(i).getExpiredTimeInMsec())
-                    {
-                        position = i;
-                        break;
-                    }
+                    position = i;
+                    break;
                 }
-
-                staticTracer.traceDebug(moduleName, "Adding timer " + timer + " to queue position " + position + ".");
-                timerList.add(position, timer);
-                //
-                // In case this is the first and only timer in the list, kick start the timer thread.
-                //
-                timerList.notify();
             }
-        }
 
-        if (timerThread == null)
-        {
-            // Timer thread does not exist, let's create one and start it.
-            timerThread = new Thread(TrcTimer::timerTask, moduleName);
-            timerThread.start();
+            staticTracer.traceDebug(moduleName, "Adding timer " + timer + " to queue position " + position + ".");
+            timerList.add(position, timer);
+            // The new timer may expire sooner than the one the timer thread is waiting for: wake it up.
+            timerList.notifyAll();
+
+            if (timerThread == null)
+            {
+                // Timer thread does not exist, let's create one and start it.
+                timerThread = new Thread(TrcTimer::timerTask, moduleName);
+                timerThread.start();
+            }
         }
     }   //addTimer
 
     /**
-     * This method removes a timer from the list.
+     * This method removes a timer from the list and wakes up the timer thread so it recomputes how long to wait.
      *
      * @param timer specifies the timer to be removed.
      */
@@ -487,16 +476,9 @@ public class TrcTimer
         {
             synchronized (timerList)
             {
-                if (timer == nextTimerToExpire)
-                {
-                    timerThread.interrupt();
-                    staticTracer.traceDebug(moduleName, "Removing current active timer " + timer);
-                }
-                else
-                {
-                    boolean success = timerList.remove(timer);
-                    staticTracer.traceDebug(moduleName, "Removing timer " + timer + " in the list=" + success);
-                }
+                boolean success = timerList.remove(timer);
+                timerList.notifyAll();
+                staticTracer.traceDebug(moduleName, "Removing timer " + timer + " in the list=" + success);
             }
         }
         else
@@ -510,152 +492,114 @@ public class TrcTimer
      */
     public static void shutdown()
     {
-        if (timerThread != null)
+        synchronized (timerList)
         {
-            shuttingDown = true;
-            timerThread.interrupt();
+            if (timerThread != null)
+            {
+                shuttingDown = true;
+                timerList.notifyAll();
+            }
         }
     }   //shutdown
 
     /**
      * This method runs by the timer thread to wait for the next timer in the list and signal the timer object when
-     * it expires.
+     * it expires. All pending timers stay in the time ordered list. The thread waits on the list lock until the first
+     * one expires; adding or removing a timer wakes it up to recompute the wait, so no timer can be lost when several
+     * are set or canceled in a burst.
      */
     private static void timerTask()
     {
         staticTracer.traceDebug(moduleName, "Timer Thread is starting...");
         TrcWatchdogMgr.Watchdog timerThreadWatchdog = TrcWatchdogMgr.registerWatchdog(moduleName);
-        while (!shuttingDown)
+
+        while (true)
         {
+            TrcTimer expiredTimer = null;
+            long expiredTimeInMsec = 0;
+
             // Sending heartbeat will also unpause the watchdog if it was paused.
             timerThreadWatchdog.sendHeartBeat();
-
             try
             {
-                long sleepTimeInMsec;
-
                 synchronized (timerList)
                 {
-                    if (nextTimerToExpire == null && timerList.isEmpty())
+                    if (shuttingDown)
+                    {
+                        staticTracer.traceDebug(moduleName, "Terminating Timer thread.");
+                        break;
+                    }
+
+                    if (timerList.isEmpty())
                     {
                         staticTracer.traceDebug(moduleName, "Waiting for timer ...");
-                        // Must take the timerList lock before calling wait because it will release the ownership
-                        // and wait for notification.
                         // We need to pause the watchdog before we wait because we can't send heartbeat while waiting.
                         timerThreadWatchdog.pauseWatch();
                         timerList.wait();
                         timerThreadWatchdog.resumeWatch();
-                        staticTracer.traceDebug(moduleName, "New timer arrived.");
                     }
-
-                    if (nextTimerToExpire == null)
+                    else
                     {
-                        if (!timerList.isEmpty())
+                        TrcTimer firstTimer = timerList.get(0);
+                        long waitTimeInMsec = firstTimer.getExpiredTimeInMsec() - TrcTimer.getCurrentTimeMillis();
+
+                        if (waitTimeInMsec > 0)
                         {
-                            staticTracer.traceDebug(
-                                moduleName, "Get a timer from the queue (qSize=" + timerList.size() + ").");
-                            // There is no timer in progress, get one from the timer queue.
-                            nextTimerToExpire = timerList.remove(0);
-                            if (nextTimerToExpire.isCanceled())
-                            {
-                                // This timer has been canceled, skip it.
-                                nextTimerToExpire = null;
-                            }
+                            // Wait for the first timer to expire, or for a timer to be added or removed.
+                            timerThreadWatchdog.pauseWatch();
+                            timerList.wait(waitTimeInMsec);
+                            timerThreadWatchdog.resumeWatch();
                         }
                         else
                         {
-                            // There should be a timer in the queue. If not, somebody has canceled it and taken it
-                            // out of the queue before we get to it. It's really not a problem but let's log a
-                            // warning and move on.
-                            staticTracer.traceWarn(moduleName, "Expecting a timer from the queue but there is none.");
+                            // The first timer has expired, take it out of the list and signal it outside the lock.
+                            timerList.remove(0);
+                            expiredTimer = firstTimer;
+                            expiredTimeInMsec = firstTimer.getExpiredTimeInMsec();
                         }
                     }
-                }
-
-                // sleepTimeInMsec is not zero only if we have a pending timer to process.
-                sleepTimeInMsec = nextTimerToExpire != null?
-                    nextTimerToExpire.getExpiredTimeInMsec() - TrcTimer.getCurrentTimeMillis(): 0;
-                staticTracer.traceDebug(
-                    moduleName, "timer=" + nextTimerToExpire + ", sleepTimeInMsec=" + sleepTimeInMsec);
-
-                if (sleepTimeInMsec > 0)
-                {
-                    // We need to pause the watchdog before we go to sleep because we can't send heartbeat while
-                    // sleeping.
-                    timerThreadWatchdog.pauseWatch();
-                    Thread.sleep(sleepTimeInMsec);
-                    timerThreadWatchdog.resumeWatch();
-                }
-
-                if (nextTimerToExpire != null)
-                {
-                    // Timer has expired, signal it.
-                    staticTracer.traceDebug(moduleName, "Timer " + nextTimerToExpire + " expired.");
-                    nextTimerToExpire.setExpired();
-                    nextTimerToExpire = null;
                 }
             }
             catch (InterruptedException e)
             {
-                // There are three reasons we get interrupted:
-                //  1. Somebody just added a preempting timer.
-                //  2. Somebody just canceled and removed the current active timer.
-                //  3. Somebody is shutting down the timer thread.
-                synchronized (timerList)
-                {
-                    if (preemptingTimer != null)
-                    {
-                        // Somebody just added a preempting timer.
-                        if (nextTimerToExpire != null)
-                        {
-                            // Somebody just added a timer that will expire sooner than the one we are sleeping on.
-                            // Push this timer back to the front of the list and continue the next loop so the
-                            // preempting timer will be processed first. If nextTimerToExpire is null, it means
-                            // the current timer has been canceled, so don't put it back in the timer queue.
-                            timerList.add(0, nextTimerToExpire);
-                        }
+                // Nobody interrupts the timer thread on purpose. Loop around and check the list again.
+                timerThreadWatchdog.resumeWatch();
+                staticTracer.traceDebug(moduleName, "Timer thread interrupted.");
+            }
 
-                        staticTracer.traceDebug(
-                            moduleName, "Timer " + preemptingTimer + " is preempting " + nextTimerToExpire + ".");
-                        nextTimerToExpire = preemptingTimer;
-                        preemptingTimer = null;
-                    }
-                    else if (nextTimerToExpire != null && nextTimerToExpire.isCanceled())
-                    {
-                        // Somebody just canceled and removed the current active timer.
-                        staticTracer.traceDebug(moduleName, "timer " + nextTimerToExpire + " was canceled.");
-                        nextTimerToExpire = null;
-                    }
-                    else if (shuttingDown)
-                    {
-                        // Somebody is shutting down the timer thread.
-                        staticTracer.traceDebug(moduleName, "Terminating Timer thread.");
-                        break;
-                    }
-                }
+            if (expiredTimer != null)
+            {
+                staticTracer.traceDebug(moduleName, "Timer " + expiredTimer + " expired.");
+                expiredTimer.setExpired(expiredTimeInMsec);
             }
         }
         //
-        // The thread is terminating, cancel all pending timers before exiting.
+        // The thread is terminating, cancel all pending timers before exiting. Cancel them outside the list lock
+        // because a cancel notification may set another timer.
         //
+        ArrayList<TrcTimer> pendingTimers;
         synchronized (timerList)
         {
-            staticTracer.traceDebug(moduleName, "Terminating: canceling " + timerList.size() + " timers.");
-            for (TrcTimer timer: timerList)
-            {
-                staticTracer.traceDebug(moduleName, "Canceling " + timer);
-                timer.cancel();
-            }
-
+            pendingTimers = new ArrayList<>(timerList);
             timerList.clear();
+        }
+
+        staticTracer.traceDebug(moduleName, "Terminating: canceling " + pendingTimers.size() + " timers.");
+        for (TrcTimer timer: pendingTimers)
+        {
+            staticTracer.traceDebug(moduleName, "Canceling " + timer);
+            timer.cancel();
         }
         staticTracer.traceDebug(moduleName, "Timer thread is terminated.");
         //
         // The thread is now terminated. Destroy this instance so we will recreate the thread the next time around.
         //
         timerThreadWatchdog.unregister();
-        timerThread = null;
-        shuttingDown = false;
+        synchronized (timerList)
+        {
+            timerThread = null;
+            shuttingDown = false;
+        }
     }   //timerTask
 
 }   //class TrcTimer
