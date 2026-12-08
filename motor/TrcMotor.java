@@ -2274,6 +2274,12 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                 currVel = odometry.velocity;
             }
         }
+        else if (encoder != null)
+        {
+            // Same as position: an external encoder is responsible for scaling. It throws
+            // UnsupportedOperationException if it doesn't support velocity.
+            currVel = encoder.getScaledVelocity();
+        }
         else
         {
             currVel = getMotorVelocity()*sensorScale;

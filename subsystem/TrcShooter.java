@@ -22,8 +22,10 @@
 
 package trclib.subsystem;
 
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 
+import trclib.controller.TrcPidController;
 import trclib.dataprocessor.TrcUtil;
 import trclib.drivebase.TrcDriveBase;
 import trclib.motor.TrcMotor;
@@ -232,6 +234,13 @@ public class TrcShooter implements TrcExclusiveSubsystem
     private Double maxShootMotor1MaxRPM = null;
     private Double maxShootMotor2MaxRPM = null;
     private AimInfoSource aimInfoSource = null;
+    // Pan velocity, computed from the change in pan angle between target tracking loops.
+    private static final double PAN_VEL_MAX_GAP = 0.2;     // in seconds
+    private Double prevPanAngle = null;
+    private double prevPanTime = 0.0;
+    private volatile double panVelocity = 0.0;
+    // Cleared once the pan motor turns out not to report velocity, then velocity is computed from the pan angle.
+    private boolean panVelocityMeasured = true;
 
     /**
      * Constructor: Creates an instance of the object.
@@ -377,6 +386,8 @@ public class TrcShooter implements TrcExclusiveSubsystem
     {
         // If targetTrackingTask is running, aimInfoSource should not be null.
         TargetTrackingParams trackingParams = targetTrackingParams.get();
+        // Update the pan velocity before getting AimInfo, the AimInfo source may use it.
+        updatePanVelocity();
         AimInfo aimInfo = aimInfoSource.getAimInfo();
 
         // Update aiming if available.
@@ -483,6 +494,9 @@ public class TrcShooter implements TrcExclusiveSubsystem
             stopTargetTracking();
             targetTrackingTaskObj.unregisterTask();
             aimInfoSource = null;
+            // Pan velocity is only updated while tracking, don't leave a stale value.
+            prevPanAngle = null;
+            panVelocity = 0.0;
         }
     }   //disableTargetTracking
 
@@ -497,48 +511,70 @@ public class TrcShooter implements TrcExclusiveSubsystem
     }   //getTargetTrackingParams
 
     /**
-     * This method checks if the target pan angle crosses the hard-stop. If so, it will adjust the pan angle so the
-     * turret will turn the other way avoid crossing over the hard stop.
+     * This method adjusts a target pan angle so the turret reaches it without crossing its hard stops, using the pan
+     * limits from the pan PanTiltParams and the current pan angle. See the other adjustPanAngleToAvoidCrossover for
+     * the rules.
      *
-     * @param targetPanAngle specifies the target pan angle.
-     * @param minPanAngle specifies the lower limit of pan angle.
-     * @param maxPanAngle specifies the upper limit of pan angle.
+     * @param targetPanAngle specifies the target pan angle in degrees.
+     * @return adjusted pan angle in degrees, the target unchanged if there is no pan motor or pan params.
+     */
+    public double adjustPanAngleToAvoidCrossover(double targetPanAngle)
+    {
+        return panMotor != null && panParams != null?
+            adjustPanAngleToAvoidCrossover(targetPanAngle, panParams.minPos, panParams.maxPos): targetPanAngle;
+    }   //adjustPanAngleToAvoidCrossover
+
+    /**
+     * This method adjusts a target pan angle so the turret reaches it without crossing its hard stops. Of the angles
+     * equivalent to the target (target + k*360) within the pan limits, it picks the one closest to the current pan
+     * angle, so a turret with more than 360 degrees of travel doesn't swing the long way. If none is within the
+     * limits, the target is in the dead zone between the hard stops and the turret goes to the nearer limit.
+     *
+     * @param targetPanAngle specifies the target pan angle in degrees.
+     * @param minPanAngle specifies the lower limit of pan angle in degrees.
+     * @param maxPanAngle specifies the upper limit of pan angle in degrees.
+     * @return adjusted pan angle in degrees.
      */
     public double adjustPanAngleToAvoidCrossover(double targetPanAngle, double minPanAngle, double maxPanAngle)
     {
-        // Check for crossing over hardstop.
-        if (targetPanAngle < minPanAngle)
+        Double currPanAngle = getPanAngle();
+        // Without a current angle, prefer the equivalent angle closest to the target itself.
+        double refAngle = currPanAngle != null? currPanAngle: targetPanAngle;
+        int kMin = (int) Math.ceil((minPanAngle - targetPanAngle)/360.0);
+        int kMax = (int) Math.floor((maxPanAngle - targetPanAngle)/360.0);
+        double adjustedAngle;
+
+        if (kMin <= kMax)
         {
-            if (targetPanAngle + 360.0 > maxPanAngle)
+            adjustedAngle = targetPanAngle + kMin*360.0;
+            for (int k = kMin + 1; k <= kMax; k++)
             {
-                tracer.traceDebug(instanceName, "Crossing hard-stop CCW to dead zone at %f", targetPanAngle);
-                // We landed inside the dead zone, just stay at the edge of it.
-                targetPanAngle = minPanAngle;
-            }
-            else
-            {
-                targetPanAngle += 360.0;
-                tracer.traceDebug(
-                    instanceName, "Crossing hard-stop CCW, spin it the other way to %f", targetPanAngle);
+                double angle = targetPanAngle + k*360.0;
+                if (Math.abs(angle - refAngle) < Math.abs(adjustedAngle - refAngle))
+                {
+                    adjustedAngle = angle;
+                }
             }
         }
-        else if (targetPanAngle > maxPanAngle)
+        else
         {
-            if (targetPanAngle - 360.0 < minPanAngle)
-            {
-                tracer.traceDebug(instanceName, "Crossing hard-stop CW to dead zone at %f", targetPanAngle);
-                // We landed inside the dead zone, just stay at the edge of it.
-                targetPanAngle = maxPanAngle;
-            }
-            else
-            {
-                targetPanAngle -= 360.0;
-                tracer.traceDebug(
-                    instanceName, "Crossing hard-stop CW, spin it the other way to %f", targetPanAngle);
-            }
+            // In the dead zone: the equivalent angle above maxPanAngle is between maxPanAngle and minPanAngle + 360.
+            double deadZoneAngle = maxPanAngle + (((targetPanAngle - maxPanAngle)%360.0) + 360.0)%360.0;
+            adjustedAngle =
+                deadZoneAngle - maxPanAngle <= minPanAngle + 360.0 - deadZoneAngle? maxPanAngle: minPanAngle;
+            tracer.traceDebug(
+                instanceName, "Target %f in dead zone, going to the nearer limit %f.", targetPanAngle,
+                adjustedAngle);
         }
 
-        return targetPanAngle;
+        if (adjustedAngle != targetPanAngle)
+        {
+            tracer.traceDebug(
+                instanceName, "Adjusted pan angle %f to %f (currPanAngle=%s).", targetPanAngle, adjustedAngle,
+                currPanAngle);
+        }
+
+        return adjustedAngle;
     }   //adjustPanAngleToAvoidCrossover
 
     /**
@@ -576,6 +612,65 @@ public class TrcShooter implements TrcExclusiveSubsystem
         // not because power mode is disabled.
         return maxShootMotor1MaxRPM != null;
     }   //isPowerShootModeEnabled
+
+    /**
+     * This method traces the shooter state for debugging, e.g. for plotting the flywheel velocity dip and recovery
+     * when shooting: flywheel RPM, target RPM, power and bang-bang mode of each shoot motor, and angle, target and
+     * power of the pan and tilt motors if present. It is up to the caller when to call it.
+     *
+     * @param label specifies the label to identify the caller.
+     * @param extraInfo specifies additional info to append to the trace (e.g. balls remaining), null if none.
+     */
+    public void traceShooterState(String label, String extraInfo)
+    {
+        StringBuilder msg = new StringBuilder();
+
+        msg.append(String.format(Locale.US, "ShooterDiag[%s] t=%.3f", label, TrcTimer.getCurrentTime()));
+        appendFlywheelState(msg, "", shootMotor1, getShootMotor1RPM(), getShootMotor1TargetRPM());
+        if (shootMotor2 != null)
+        {
+            appendFlywheelState(msg, "2", shootMotor2, getShootMotor2RPM(), getShootMotor2TargetRPM());
+        }
+
+        if (panMotor != null)
+        {
+            msg.append(String.format(
+                Locale.US, ", pan=%.1f/%s, panPower=%.2f", getPanAngle(), getPanAngleTarget(), panMotor.getPower()));
+        }
+
+        if (tiltMotor != null)
+        {
+            msg.append(String.format(
+                Locale.US, ", tilt=%.1f/%s, tiltPower=%.2f", getTiltAngle(), getTiltAngleTarget(),
+                tiltMotor.getPower()));
+        }
+
+        if (extraInfo != null)
+        {
+            msg.append(", ").append(extraInfo);
+        }
+
+        tracer.traceInfo(instanceName, msg.toString());
+    }   //traceShooterState
+
+    /**
+     * This method appends the state of a shoot motor to the shooter state trace.
+     *
+     * @param msg specifies the trace message to append to.
+     * @param suffix specifies the field name suffix to identify the motor ("" for motor 1, "2" for motor 2).
+     * @param motor specifies the shoot motor.
+     * @param rpm specifies the motor RPM.
+     * @param targetRpm specifies the motor target RPM.
+     */
+    private void appendFlywheelState(StringBuilder msg, String suffix, TrcMotor motor, Double rpm, Double targetRpm)
+    {
+        TrcPidController velPidCtrl = motor.getVelPidCtrl();
+
+        msg.append(String.format(
+            Locale.US, ", rpm%s=%.0f, targetRpm%s=%.0f, power%s=%.2f, bangBang%s=%s",
+            suffix, rpm, suffix, targetRpm, suffix, motor.getPower(), suffix,
+            velPidCtrl != null && velPidCtrl.isBangBangModeEnabled()));
+    }   //appendFlywheelState
 
     //
     // SOTM Support.
@@ -1479,6 +1574,67 @@ public class TrcShooter implements TrcExclusiveSubsystem
     {
         return panMotor != null? panMotor.getPosition(): null;
     }   //getPanAngle
+
+    /**
+     * This method returns the pan angular velocity. It is the pan motor velocity if the motor (or its external
+     * encoder) reports velocity, otherwise it is computed from the change in pan angle between target tracking loops
+     * (e.g. a CR servo with an analog absolute encoder). It is updated only while target tracking is enabled, and is
+     * 0 otherwise.
+     *
+     * @return pan angular velocity in degrees per second, null if no pan motor.
+     */
+    public Double getPanVelocity()
+    {
+        return panMotor != null? panVelocity: null;
+    }   //getPanVelocity
+
+    /**
+     * This method updates the pan angular velocity, from the pan motor if it reports velocity, otherwise from the
+     * change in pan angle since the last call. It is called once per target tracking loop.
+     */
+    private void updatePanVelocity()
+    {
+        Double currAngle = getPanAngle();
+        double currTime = TrcTimer.getNanoTime()/1_000_000_000.0;
+
+        if (currAngle == null)
+        {
+            prevPanAngle = null;
+            panVelocity = 0.0;
+        }
+        else
+        {
+            Double measuredVel = null;
+
+            if (panVelocityMeasured)
+            {
+                try
+                {
+                    measuredVel = panMotor.getVelocity();
+                }
+                catch (UnsupportedOperationException e)
+                {
+                    panVelocityMeasured = false;
+                    tracer.traceInfo(
+                        instanceName, "Pan motor doesn't report velocity, computing it from the pan angle.");
+                }
+            }
+
+            if (measuredVel != null)
+            {
+                panVelocity = measuredVel;
+            }
+            else
+            {
+                double deltaTime = currTime - prevPanTime;
+                // Skip the first sample and samples after a long gap.
+                panVelocity = prevPanAngle != null && deltaTime > 0.0 && deltaTime < PAN_VEL_MAX_GAP?
+                    (currAngle - prevPanAngle)/deltaTime: 0.0;
+            }
+            prevPanAngle = currAngle;
+            prevPanTime = currTime;
+        }
+    }   //updatePanVelocity
 
     /**
      * This method returns the current absolute pan angle target from horizontal if any.
