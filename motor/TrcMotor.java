@@ -281,6 +281,80 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         }   //toString
     }   //PidParams
 
+    /**
+     * This class contains the parameters for waiting for a valid absolute encoder reading and syncing the motor
+     * position to it (see waitForValidPosition and syncPosition). The defaults assume positions in degrees.
+     */
+    public static class SyncParams
+    {
+        private double settleTolerance = 1.0;
+        private double settleTime = 0.1;
+        private double timeout = 1.0;
+        private double verifyTolerance = 1.0;
+        private double verifyTime = 0.1;
+        private Double minValidRawReading = null;
+
+        /**
+         * This method returns the string form of the params.
+         *
+         * @return string form of the params.
+         */
+        @Override
+        public String toString()
+        {
+            return "(settle=" + settleTolerance + "/" + settleTime + "/" + timeout +
+                   ",verify=" + verifyTolerance + "/" + verifyTime +
+                   ",minValidRaw=" + minValidRawReading + ")";
+        }   //toString
+
+        /**
+         * This method sets when an absolute encoder reading is settled: it stays within settleTolerance for
+         * settleTime.
+         *
+         * @param settleTolerance specifies the tolerance in scaled units.
+         * @param settleTime specifies the settle time in seconds.
+         * @param timeout specifies how long to wait for a settled reading in seconds.
+         * @return this object for chaining.
+         */
+        public SyncParams setSettling(double settleTolerance, double settleTime, double timeout)
+        {
+            this.settleTolerance = settleTolerance;
+            this.settleTime = settleTime;
+            this.timeout = timeout;
+            return this;
+        }   //setSettling
+
+        /**
+         * This method sets how the sync is verified: after the reset, the motor position must match the absolute
+         * position within verifyTolerance, read back for up to verifyTime (a hardware reset over CAN takes a frame or
+         * two to report).
+         *
+         * @param verifyTolerance specifies the tolerance in scaled units.
+         * @param verifyTime specifies how long to read back in seconds.
+         * @return this object for chaining.
+         */
+        public SyncParams setVerify(double verifyTolerance, double verifyTime)
+        {
+            this.verifyTolerance = verifyTolerance;
+            this.verifyTime = verifyTime;
+            return this;
+        }   //setVerify
+
+        /**
+         * This method sets the minimum valid raw reading, for encoders that read near 0 when unpowered (e.g. Axon
+         * servo analog encoders read 0 V until the servo is powered).
+         *
+         * @param minValidRawReading specifies a raw reading at or below which the reading is not valid.
+         * @return this object for chaining.
+         */
+        public SyncParams setMinValidRawReading(double minValidRawReading)
+        {
+            this.minValidRawReading = minValidRawReading;
+            return this;
+        }   //setMinValidRawReading
+
+    }   //class SyncParams
+
     public static class ExternalSensors
     {
         private TrcDigitalInput lowerLimitSwitch = null;
@@ -1314,6 +1388,168 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     {
         return encoder;
     }   //geetEncoder
+
+    /**
+     * This method waits for the absolute encoder to report a valid reading that stays within the settle tolerance for
+     * the settle time. It blocks (yielding) for up to the timeout, and gives up if the robot program is being stopped.
+     * It is meant for init.
+     *
+     * @param absEncoder specifies the absolute encoder.
+     * @param params specifies the sync parameters, null for the defaults.
+     * @return true if the reading settled, false otherwise.
+     */
+    private boolean waitForValidReading(TrcEncoder absEncoder, SyncParams params)
+    {
+        if (params == null)
+        {
+            // Caller did not provide sync params, create default params.
+            params = new SyncParams();
+        }
+
+        double currTime = TrcTimer.getCurrentTime();
+        double expiredTime = currTime + params.timeout;
+        double settleStartTime = currTime;
+        Double refPos = null;
+        double rawPos = 0.0;
+        boolean settled = false;
+
+        while (!settled && currTime < expiredTime && !TrcRobot.isStopRequested())
+        {
+            TrcRobot.refreshSensorCache();
+            rawPos = absEncoder.getRawPosition();
+            double pos = absEncoder.getScaledPosition();
+            boolean valid = params.minValidRawReading == null || rawPos > params.minValidRawReading;
+            currTime = TrcTimer.getCurrentTime();
+
+            if (!valid || refPos == null || Math.abs(pos - refPos) > params.settleTolerance)
+            {
+                // Not valid yet or still changing, restart the settle window from this reading.
+                refPos = valid? pos: null;
+                settleStartTime = currTime;
+            }
+            else if (currTime - settleStartTime >= params.settleTime)
+            {
+                settled = true;
+            }
+
+            if (!settled)
+            {
+                Thread.yield();
+            }
+        }
+
+        if (!settled)
+        {
+            if (TrcRobot.isStopRequested())
+            {
+                tracer.traceInfo(instanceName, "Absolute encoder wait canceled by Stop.");
+            }
+            else
+            {
+                tracer.traceWarn(
+                    instanceName, "Absolute encoder not settled after %.1f sec (raw=%f).", params.timeout, rawPos);
+            }
+        }
+
+        return settled;
+    }   //waitForValidReading
+
+    /**
+     * This method waits for the motor's external absolute encoder (its position sensor) to report a valid, settled
+     * reading, e.g. an Axon servo encoder that reads 0 until powered. It blocks (yielding) for up to the timeout and
+     * is meant for init.
+     *
+     * @param params specifies the sync parameters, null for the defaults.
+     * @return true if the reading settled, false otherwise (or if the motor has no external encoder).
+     */
+    public boolean waitForValidPosition(SyncParams params)
+    {
+        boolean valid = false;
+
+        if (encoder != null)
+        {
+            valid = waitForValidReading(encoder, params);
+        }
+        else
+        {
+            tracer.traceWarn(instanceName, "waitForValidPosition: motor has no external encoder.");
+        }
+
+        return valid;
+    }   //waitForValidPosition
+
+    /**
+     * This method waits for the motor's external absolute encoder to report a valid, settled reading, with the default
+     * parameters.
+     *
+     * @return true if the reading settled, false otherwise.
+     */
+    public boolean waitForValidPosition()
+    {
+        return waitForValidPosition(null);
+    }   //waitForValidPosition
+
+    /**
+     * This method syncs the motor position (e.g. a quadrature or built-in motor encoder) to an absolute encoder: it
+     * waits for a valid, settled absolute reading, resets the motor position to it, and verifies that the motor
+     * position matches. Both must be scaled to the same units. It blocks (yielding) and is meant for init. A failed
+     * sync is logged as an error.
+     *
+     * @param absEncoder specifies the absolute encoder.
+     * @param params specifies the sync parameters, null for the defaults.
+     * @return true if the sync is verified, false otherwise.
+     */
+    public boolean syncPosition(TrcEncoder absEncoder, SyncParams params)
+    {
+        SyncParams syncParams = params != null? params: new SyncParams();
+        boolean synced = false;
+
+        if (waitForValidReading(absEncoder, syncParams))
+        {
+            double absPos = absEncoder.getScaledPosition();
+            double expiredTime = TrcTimer.getCurrentTime() + syncParams.verifyTime;
+            double motorPos;
+
+            resetScaledPosition(absPos);
+            // Read back: a hardware reset over CAN takes a frame or two to report.
+            while (true)
+            {
+                TrcRobot.refreshSensorCache();
+                motorPos = getPosition();
+                synced = Math.abs(motorPos - absPos) <= syncParams.verifyTolerance;
+                if (synced || TrcTimer.getCurrentTime() >= expiredTime || TrcRobot.isStopRequested())
+                {
+                    break;
+                }
+                Thread.yield();
+            }
+
+            if (synced)
+            {
+                tracer.traceInfo(
+                    instanceName, "Synced to absolute encoder: absPos=%f, motorPos=%f.", absPos, motorPos);
+            }
+            else
+            {
+                tracer.traceErr(
+                    instanceName, "Sync to absolute encoder failed: absPos=%f, motorPos=%f (tolerance=%f).",
+                    absPos, motorPos, syncParams.verifyTolerance);
+            }
+        }
+
+        return synced;
+    }   //syncPosition
+
+    /**
+     * This method syncs the motor position to an absolute encoder with the default parameters.
+     *
+     * @param absEncoder specifies the absolute encoder.
+     * @return true if the sync is verified, false otherwise.
+     */
+    public boolean syncPosition(TrcEncoder absEncoder)
+    {
+        return syncPosition(absEncoder, null);
+    }   //syncPosition
 
     /**
      * This method returns the normalized raw position of the external encoder if one is provided.

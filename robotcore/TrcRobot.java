@@ -22,6 +22,8 @@
 
 package trclib.robotcore;
 
+import java.util.function.BooleanSupplier;
+
 /**
  * This class is a container. It contains some robot related types and interfaces.
  */
@@ -136,6 +138,8 @@ public class TrcRobot
     }   //interface RobotCommand
 
     private static RunMode currRunMode = RunMode.INVALID_MODE;
+    private static volatile BooleanSupplier stopRequestedSupplier = null;
+    private static volatile Runnable sensorCacheRefresher = null;
 
     /**
      * This method is used by the robot scheduler to set the current run mode.
@@ -155,5 +159,43 @@ public class TrcRobot
     {
         return currRunMode;
     }   //getRunMode
+
+    /**
+     * This method is called by the platform (e.g. FtcOpMode) to register the hooks that blocking waits in the library
+     * use during init: checking if the robot program is being stopped, and refreshing cached sensor readings (e.g.
+     * FTC bulk reads). Platforms that don't need them don't register them.
+     *
+     * @param stopRequested specifies the method to check if the robot program is being stopped, null if none.
+     * @param refreshSensorCache specifies the method to refresh cached sensor readings, null if none.
+     */
+    public static void setPlatformHooks(BooleanSupplier stopRequested, Runnable refreshSensorCache)
+    {
+        stopRequestedSupplier = stopRequested;
+        sensorCacheRefresher = refreshSensorCache;
+    }   //setPlatformHooks
+
+    /**
+     * This method checks if the robot program is being stopped, for blocking waits to give up early.
+     *
+     * @return true if the robot program is being stopped, false otherwise or if the platform has no such hook.
+     */
+    public static boolean isStopRequested()
+    {
+        BooleanSupplier supplier = stopRequestedSupplier;
+        return supplier != null && supplier.getAsBoolean();
+    }   //isStopRequested
+
+    /**
+     * This method refreshes cached sensor readings, for blocking waits that read sensors in a loop. It does nothing
+     * if the platform has no such hook.
+     */
+    public static void refreshSensorCache()
+    {
+        Runnable refresher = sensorCacheRefresher;
+        if (refresher != null)
+        {
+            refresher.run();
+        }
+    }   //refreshSensorCache
 
 }   //class TrcRobot
