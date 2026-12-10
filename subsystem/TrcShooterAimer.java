@@ -46,6 +46,10 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
 {
     // Vision latency beyond this is clipped when estimating the turret angle at frame time.
     private static final double MAX_VISION_LATENCY = 0.3;  // in seconds
+    // Default motion compensation parameters, see TrcShooter.compensateRobotMotion.
+    public static final double DEF_DRAG_COEFF = 0.0;
+    public static final double DEF_TOF_ERROR_THRESHOLD = 0.0001;    // in seconds
+    public static final int DEF_MAX_ITERATIONS = 15;
 
     /**
      * This class contains a vision detection of the target by the camera on the turret.
@@ -96,9 +100,9 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
         private Supplier<TrcLookupTable.Interpolation> interpolationSupplier = null;
         private BooleanSupplier sotmEnabledSupplier = null;
         private TrcDriveBase driveBase = null;
-        private double dragCoeff = 0.0;
-        private double tofErrorThreshold = 0.0001;
-        private int maxIterations = 15;
+        private double dragCoeff = DEF_DRAG_COEFF;
+        private double tofErrorThreshold = DEF_TOF_ERROR_THRESHOLD;
+        private int maxIterations = DEF_MAX_ITERATIONS;
         private double exitDelay = 0.0;
         private BooleanSupplier panAngleValidSupplier = null;
 
@@ -115,7 +119,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
                    ",odometry=" + (robotFieldPoseSupplier != null) +
                    ",vision=" + (visionSampleSupplier != null) +
                    ",columns=" + flywheelColumn + "/" + tiltColumn + "/" + tofColumn +
-                   ",sotm=" + (sotmEnabledSupplier != null) +
+                   ",sotm=" + (driveBase != null) +
                    ",dragCoeff=" + dragCoeff +
                    ",tofErrorThreshold=" + tofErrorThreshold +
                    ",maxIterations=" + maxIterations +
@@ -169,7 +173,8 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
          *
          * @param visionSampleSupplier specifies the method to get the target detection, which returns null if the
          *        target is not detected.
-         * @param useVisionSupplier specifies the method to check if aiming by vision is selected.
+         * @param useVisionSupplier specifies the method to check if aiming by vision is selected, null if vision is
+         *        always selected.
          * @return this object for chaining.
          */
         public Params setVisionTarget(Supplier<VisionSample> visionSampleSupplier, BooleanSupplier useVisionSupplier)
@@ -181,13 +186,41 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
 
         /**
          * This method sets the shooting table that maps target distance to flywheel velocity, tilt angle and time
+         * of flight, with the outputs in columns 0, 1 and 2 respectively.
+         *
+         * @param shootTable specifies the shooting table keyed by target distance in inches.
+         * @param interpolationSupplier specifies the method to get the table interpolation method, null for linear
+         *        interpolation.
+         * @return this object for chaining.
+         */
+        public Params setShootTable(
+            TrcLookupTable shootTable, Supplier<TrcLookupTable.Interpolation> interpolationSupplier)
+        {
+            return setShootTable(shootTable, 0, 1, 2, interpolationSupplier);
+        }   //setShootTable
+
+        /**
+         * This method sets the shooting table that maps target distance to flywheel velocity, tilt angle and time
+         * of flight, with the outputs in columns 0, 1 and 2 respectively, using linear interpolation.
+         *
+         * @param shootTable specifies the shooting table keyed by target distance in inches.
+         * @return this object for chaining.
+         */
+        public Params setShootTable(TrcLookupTable shootTable)
+        {
+            return setShootTable(shootTable, 0, 1, 2, null);
+        }   //setShootTable
+
+        /**
+         * This method sets the shooting table that maps target distance to flywheel velocity, tilt angle and time
          * of flight.
          *
          * @param shootTable specifies the shooting table keyed by target distance in inches.
          * @param flywheelColumn specifies the output column of the flywheel velocity in RPM.
          * @param tiltColumn specifies the output column of the tilt angle in degrees.
          * @param tofColumn specifies the output column of the time of flight in seconds.
-         * @param interpolationSupplier specifies the method to get the table interpolation method.
+         * @param interpolationSupplier specifies the method to get the table interpolation method, null for linear
+         *        interpolation.
          * @return this object for chaining.
          */
         public Params setShootTable(
@@ -206,18 +239,25 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
          * This method enables robot motion compensation (shooting on the move). See
          * TrcShooter.compensateRobotMotion for the parameters.
          *
-         * @param sotmEnabledSupplier specifies the method to check if motion compensation is on.
-         * @param driveBase specifies the drive base for getting the robot velocity.
+         * @param sotmEnabledSupplier specifies the method to check if motion compensation is on, null if it is
+         *        always on.
+         * @param driveBase specifies the drive base for getting the robot velocity, must not be null.
          * @param dragCoeff specifies the drag coefficient.
-         * @param tofErrorThreshold specifies the time of flight error threshold to stop iterating.
+         * @param tofErrorThreshold specifies the time of flight error threshold in seconds to stop iterating.
          * @param maxIterations specifies the maximum number of iterations.
          * @param exitDelay specifies the delay in seconds from aiming to the ball leaving the shooter.
          * @return this object for chaining.
+         * @throws IllegalArgumentException if driveBase is null.
          */
         public Params setSotm(
             BooleanSupplier sotmEnabledSupplier, TrcDriveBase driveBase, double dragCoeff, double tofErrorThreshold,
             int maxIterations, double exitDelay)
         {
+            if (driveBase == null)
+            {
+                throw new IllegalArgumentException("Motion compensation requires a drive base.");
+            }
+
             this.sotmEnabledSupplier = sotmEnabledSupplier;
             this.driveBase = driveBase;
             this.dragCoeff = dragCoeff;
@@ -225,6 +265,25 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
             this.maxIterations = maxIterations;
             this.exitDelay = exitDelay;
             return this;
+        }   //setSotm
+
+        /**
+         * This method enables robot motion compensation (shooting on the move) with the default drag coefficient,
+         * time of flight error threshold and maximum iterations (DEF_DRAG_COEFF, DEF_TOF_ERROR_THRESHOLD and
+         * DEF_MAX_ITERATIONS).
+         *
+         * @param sotmEnabledSupplier specifies the method to check if motion compensation is on, null if it is
+         *        always on.
+         * @param driveBase specifies the drive base for getting the robot velocity, must not be null.
+         * @param exitDelay specifies the delay in seconds from aiming to the ball leaving the shooter.
+         * @return this object for chaining.
+         * @throws IllegalArgumentException if driveBase is null.
+         */
+        public Params setSotm(BooleanSupplier sotmEnabledSupplier, TrcDriveBase driveBase, double exitDelay)
+        {
+            return setSotm(
+                sotmEnabledSupplier, driveBase, DEF_DRAG_COEFF, DEF_TOF_ERROR_THRESHOLD, DEF_MAX_ITERATIONS,
+                exitDelay);
         }   //setSotm
 
         /**
@@ -299,7 +358,8 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
         TrcShooter.AimInfo aimInfo = null;
 
         TrcPose2D targetPose = getShooterToTargetPose(
-            params.useVisionSupplier != null && params.useVisionSupplier.getAsBoolean());
+            params.visionSampleSupplier != null &&
+            (params.useVisionSupplier == null || params.useVisionSupplier.getAsBoolean()));
         if (targetPose != null && !isPositionValid(targetPose))
         {
             // A NaN in the pose (e.g. a bad odometry read) makes the shoot table lookup return null. Skip aiming for
@@ -314,7 +374,8 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
         {
             TrcLookupTable.Entry shootParams = lookupShootParams(targetPose);
             // Do robot motion compensation if enabled (aka SOTM).
-            if (params.sotmEnabledSupplier != null && params.sotmEnabledSupplier.getAsBoolean())
+            if (params.driveBase != null &&
+                (params.sotmEnabledSupplier == null || params.sotmEnabledSupplier.getAsBoolean()))
             {
                 TrcShooter.TargetInfo targetInfo = shooter.compensateRobotMotion(
                     params.driveBase, params.shooterPoseOnRobot.x, params.shooterPoseOnRobot.y,
