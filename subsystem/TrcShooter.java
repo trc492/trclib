@@ -686,7 +686,7 @@ public class TrcShooter implements TrcExclusiveSubsystem
     private TrcBufferLogger dataLogger = null;
 
     /**
-     * This method returns the usual data log columns of this shooter: rev, rpm, targetRpm, power and bangBang of shoot
+     * This method returns the usual data log columns of this shooter: revs, rpm, targetRpm, power and bangBang of shoot
      * motor 1 (and of shoot motor 2 with a "2" suffix if present), tiltAngle, tiltTarget and tiltPower if there is a
      * tilt motor, panAngle, panTarget and panPower if there is a pan motor. Add season specific columns to these
      * and pass them to enableDataLog.
@@ -721,7 +721,7 @@ public class TrcShooter implements TrcExclusiveSubsystem
     }   //getDataLogColumns
 
     /**
-     * This method adds the data log columns of a shoot motor. Use rev differences for velocity analysis: rpm is the
+     * This method adds the data log columns of a shoot motor. Use differences of revs for velocity analysis: rpm is the
      * motor controller's velocity, which is quantized.
      *
      * @param columns specifies the list to add to.
@@ -730,7 +730,7 @@ public class TrcShooter implements TrcExclusiveSubsystem
      */
     private void addFlywheelColumns(ArrayList<TrcBufferLogger.Column> columns, String suffix, TrcMotor motor)
     {
-        columns.add(new TrcBufferLogger.Column("rev" + suffix, "%.4f", motor::getPosition));
+        columns.add(new TrcBufferLogger.Column("revs" + suffix, "%.4f", motor::getPosition));
         columns.add(new TrcBufferLogger.Column("rpm" + suffix, "%.0f", () -> motor.getVelocity()*60.0));
         columns.add(new TrcBufferLogger.Column("targetRpm" + suffix, "%.0f", () -> motor.getPidTarget()*60.0));
         columns.add(new TrcBufferLogger.Column("power" + suffix, "%.2f", motor::getPower));

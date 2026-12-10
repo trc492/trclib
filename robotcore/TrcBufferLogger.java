@@ -634,7 +634,7 @@ public class TrcBufferLogger
      *
      * @param tracer specifies the tracer to log to.
      * @param format specifies the format of the fields, one floating point conversion (e.g. %.3f, %.0f) per field in
-     *        field order, e.g. "rev=%.3f, rpm=%.0f".
+     *        field order, e.g. "revs=%.3f, rpm=%.0f".
      */
     public void dump(TrcDbgTrace tracer, String format)
     {
