@@ -23,6 +23,7 @@
 package trclib.robotcore;
 
 import java.util.function.BooleanSupplier;
+import java.util.function.DoubleSupplier;
 
 /**
  * This class is a container. It contains some robot related types and interfaces.
@@ -140,6 +141,7 @@ public class TrcRobot
     private static RunMode currRunMode = RunMode.INVALID_MODE;
     private static volatile BooleanSupplier stopRequestedSupplier = null;
     private static volatile Runnable sensorCacheRefresher = null;
+    private static volatile DoubleSupplier batteryVoltageSupplier = null;
 
     /**
      * This method is used by the robot scheduler to set the current run mode.
@@ -197,5 +199,27 @@ public class TrcRobot
             refresher.run();
         }
     }   //refreshSensorCache
+
+    /**
+     * This method is called by the platform (e.g. FtcOpMode) to register how to read the battery voltage. It is meant
+     * for occasional reads (e.g. at the start and end of a data recording), not per loop: the read may not be cached.
+     *
+     * @param batteryVoltage specifies the method to read the battery voltage in volts, null if none.
+     */
+    public static void setBatteryVoltageSupplier(DoubleSupplier batteryVoltage)
+    {
+        batteryVoltageSupplier = batteryVoltage;
+    }   //setBatteryVoltageSupplier
+
+    /**
+     * This method reads the battery voltage. Don't call it per loop, the read may not be cached.
+     *
+     * @return battery voltage in volts, null if the platform has no battery voltage hook.
+     */
+    public static Double getBatteryVoltage()
+    {
+        DoubleSupplier supplier = batteryVoltageSupplier;
+        return supplier != null? supplier.getAsDouble(): null;
+    }   //getBatteryVoltage
 
 }   //class TrcRobot

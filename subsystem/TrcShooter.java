@@ -22,14 +22,17 @@
 
 package trclib.subsystem;
 
+import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import trclib.controller.TrcPidController;
 import trclib.dataprocessor.TrcUtil;
 import trclib.drivebase.TrcDriveBase;
 import trclib.motor.TrcMotor;
 import trclib.pathdrive.TrcPose2D;
+import trclib.robotcore.TrcBufferLogger;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
 import trclib.robotcore.TrcExclusiveSubsystem;
@@ -671,6 +674,116 @@ public class TrcShooter implements TrcExclusiveSubsystem
             suffix, rpm, suffix, targetRpm, suffix, motor.getPower(), suffix,
             velPidCtrl != null && velPidCtrl.isBangBangModeEnabled()));
     }   //appendFlywheelState
+
+    //
+    // Data log: high resolution recording of the shooter for post mortem analysis (e.g. flywheel dip and recovery).
+    //
+
+    // Seconds of samples the data log holds. Longer recordings keep the most recent samples.
+    public static final double DEF_DATA_LOG_TIME = 20.0;
+    // Keep recording this long after the flywheel turns off, to capture the coast-down.
+    public static final double DEF_DATA_LOG_TAIL = 3.0;     // in seconds
+    private TrcBufferLogger dataLogger = null;
+
+    /**
+     * This method returns the usual data log columns of this shooter: rev, rpm, targetRpm, power and bangBang of shoot
+     * motor 1 (and of shoot motor 2 with a "2" suffix if present), tiltAngle, tiltTarget and tiltPower if there is a
+     * tilt motor, panAngle, panTarget and panPower if there is a pan motor. Add season specific columns to these
+     * and pass them to enableDataLog.
+     *
+     * @return data log columns.
+     */
+    public TrcBufferLogger.Column[] getDataLogColumns()
+    {
+        ArrayList<TrcBufferLogger.Column> columns = new ArrayList<>();
+
+        addFlywheelColumns(columns, "", shootMotor1);
+        if (shootMotor2 != null)
+        {
+            addFlywheelColumns(columns, "2", shootMotor2);
+        }
+
+        if (tiltMotor != null)
+        {
+            columns.add(new TrcBufferLogger.Column("tiltAngle", "%.2f", tiltMotor::getPosition));
+            columns.add(new TrcBufferLogger.Column("tiltTarget", "%.2f", tiltMotor::getPidTarget));
+            columns.add(new TrcBufferLogger.Column("tiltPower", "%.2f", tiltMotor::getPower));
+        }
+
+        if (panMotor != null)
+        {
+            columns.add(new TrcBufferLogger.Column("panAngle", "%.2f", panMotor::getPosition));
+            columns.add(new TrcBufferLogger.Column("panTarget", "%.2f", panMotor::getPidTarget));
+            columns.add(new TrcBufferLogger.Column("panPower", "%.2f", panMotor::getPower));
+        }
+
+        return columns.toArray(new TrcBufferLogger.Column[0]);
+    }   //getDataLogColumns
+
+    /**
+     * This method adds the data log columns of a shoot motor. Use rev differences for velocity analysis: rpm is the
+     * motor controller's velocity, which is quantized.
+     *
+     * @param columns specifies the list to add to.
+     * @param suffix specifies the column name suffix ("" for motor 1, "2" for motor 2).
+     * @param motor specifies the shoot motor.
+     */
+    private void addFlywheelColumns(ArrayList<TrcBufferLogger.Column> columns, String suffix, TrcMotor motor)
+    {
+        columns.add(new TrcBufferLogger.Column("rev" + suffix, "%.4f", motor::getPosition));
+        columns.add(new TrcBufferLogger.Column("rpm" + suffix, "%.0f", () -> motor.getVelocity()*60.0));
+        columns.add(new TrcBufferLogger.Column("targetRpm" + suffix, "%.0f", () -> motor.getPidTarget()*60.0));
+        columns.add(new TrcBufferLogger.Column("power" + suffix, "%.2f", motor::getPower));
+        columns.add(
+            new TrcBufferLogger.Column(
+                "bangBang" + suffix, "%.0f",
+                () ->
+                {
+                    TrcPidController velPidCtrl = motor.getVelPidCtrl();
+                    return velPidCtrl != null && velPidCtrl.isBangBangModeEnabled()? 1.0: 0.0;
+                }));
+    }   //addFlywheelColumns
+
+    /**
+     * This method turns on the data log: it records the given columns while the flywheel is on (or the extra trigger
+     * is true) plus DEF_DATA_LOG_TAIL, then dumps the recording to the trace log, or to a CSV file next to the trace
+     * log file if it is long. Recording is on the IO thread with no formatting; dumping is on its own thread.
+     *
+     * @param extraTrigger specifies an additional condition to record (e.g. a shoot sequence is active), null if
+     *        none.
+     * @param columns specifies the columns, e.g. getDataLogColumns() plus season specific columns.
+     */
+    public void enableDataLog(BooleanSupplier extraTrigger, TrcBufferLogger.Column... columns)
+    {
+        disableDataLog();
+        dataLogger = TrcBufferLogger.createByDuration(instanceName + "DataLog", DEF_DATA_LOG_TIME, columns);
+        dataLogger.setAutoRecord(
+            () -> getShootMotor1TargetRPM() > 0.0 || extraTrigger != null && extraTrigger.getAsBoolean(),
+            DEF_DATA_LOG_TAIL);
+        tracer.traceInfo(instanceName, "Data log enabled (%d columns).", columns.length);
+    }   //enableDataLog
+
+    /**
+     * This method turns on the data log with the usual columns of this shooter (see getDataLogColumns), recording
+     * while the flywheel is on.
+     */
+    public void enableDataLog()
+    {
+        enableDataLog(null, getDataLogColumns());
+    }   //enableDataLog
+
+    /**
+     * This method turns off the data log. A recording in progress is discarded.
+     */
+    public void disableDataLog()
+    {
+        if (dataLogger != null)
+        {
+            dataLogger.setAutoRecord(null, 0.0);
+            dataLogger.stop();
+            dataLogger = null;
+        }
+    }   //disableDataLog
 
     //
     // SOTM Support.

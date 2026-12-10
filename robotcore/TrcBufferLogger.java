@@ -22,9 +22,12 @@
 
 package trclib.robotcore;
 
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.PrintStream;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
+import java.util.function.DoubleSupplier;
 
 import trclib.timer.TrcTimer;
 
@@ -35,6 +38,11 @@ import trclib.timer.TrcTimer;
  * samples can be read back or dumped to the trace log or a CSV file for post mortem analysis.
  * Samples are taken by a task, either on the IO thread (INPUT_TASK, once per IO loop after the inputs are refreshed)
  * or on its own thread at a specified interval (STANDALONE_TASK).
+ * <p>
+ * The simplest use is to create it with named columns (name, format, value supplier) and turn on auto-record with a
+ * trigger: it records while the trigger is true plus a tail, then dumps the recording on a background thread to the
+ * trace log, or to a CSV file next to the trace log file if it is long.
+ * </p>
  */
 public class TrcBufferLogger
 {
@@ -52,6 +60,38 @@ public class TrcBufferLogger
         void sample(double[] fields);
     }   //interface SampleSource
 
+    /**
+     * This class describes a named column: its name (trace log label and CSV header), its format (e.g. "%.2f") and
+     * the method that returns its value. The method is called on the sampling thread with the logger locked, so it
+     * must not block or allocate memory.
+     */
+    public static class Column
+    {
+        public final String name;
+        public final String format;
+        public final DoubleSupplier source;
+
+        /**
+         * Constructor: Creates an instance of the object.
+         *
+         * @param name specifies the column name.
+         * @param format specifies the value format, e.g. "%.2f".
+         * @param source specifies the method that returns the value.
+         */
+        public Column(String name, String format, DoubleSupplier source)
+        {
+            this.name = name;
+            this.format = format;
+            this.source = source;
+        }   //Column
+    }   //class Column
+
+    // Auto-record dumps to the trace log up to this many samples, to a CSV file above it. The trace log also goes to
+    // the platform's console log, which may drop lines when many are written at once.
+    public static final int DEF_MAX_TRACE_SAMPLES = 300;
+
+    public final TrcDbgTrace tracer = new TrcDbgTrace();
+
     private final String instanceName;
     private final TrcTaskMgr.TaskType taskType;
     private final long taskInterval;
@@ -66,6 +106,20 @@ public class TrcBufferLogger
     private int head = 0;
     // Number of valid samples in the buffer.
     private int count = 0;
+    // Named columns, null if the caller provides a SampleSource.
+    private Column[] columns = null;
+    private String traceFormat = null;
+    private String csvHeader = null;
+    private String csvFormat = null;
+    private final SampleSource columnSource = this::sampleColumns;
+    // Auto-record.
+    private TrcTaskMgr.TaskObject autoRecordTaskObj = null;
+    private BooleanSupplier autoTrigger = null;
+    private double autoTailTime = 0.0;
+    private int maxTraceSamples = DEF_MAX_TRACE_SAMPLES;
+    private boolean recordingPending = false;
+    private volatile boolean dumping = false;
+    private Double recordStartVoltage = null;
 
     /**
      * Constructor: Creates an instance of the object.
@@ -121,6 +175,93 @@ public class TrcBufferLogger
     }   //TrcBufferLogger
 
     /**
+     * Constructor: Creates an instance of the object with named columns. The logger samples the column suppliers
+     * itself, and builds the trace log and CSV formats from the columns.
+     *
+     * @param instanceName specifies the instance name, also used in the CSV file name of auto-record.
+     * @param bufferSize specifies the maximum number of samples in the ring buffer.
+     * @param taskType specifies the task type that takes the samples (see the other constructor).
+     * @param taskInterval specifies the sampling interval in msec for STANDALONE_TASK.
+     * @param columns specifies the columns.
+     */
+    public TrcBufferLogger(
+        String instanceName, int bufferSize, TrcTaskMgr.TaskType taskType, long taskInterval, Column... columns)
+    {
+        this(instanceName, bufferSize, columns.length, taskType, taskInterval);
+        StringBuilder trace = new StringBuilder();
+        StringBuilder header = new StringBuilder("time");
+        StringBuilder csv = new StringBuilder();
+
+        for (int i = 0; i < columns.length; i++)
+        {
+            trace.append(i > 0? ", ": "").append(columns[i].name).append('=').append(columns[i].format);
+            header.append(',').append(columns[i].name);
+            csv.append(i > 0? ",": "").append(columns[i].format);
+        }
+        this.columns = columns.clone();
+        this.traceFormat = trace.toString();
+        this.csvHeader = header.toString();
+        this.csvFormat = csv.toString();
+    }   //TrcBufferLogger
+
+    /**
+     * Constructor: Creates an instance of the object with named columns. It samples on the IO thread (INPUT_TASK),
+     * once per IO loop after the inputs are refreshed.
+     *
+     * @param instanceName specifies the instance name, also used in the CSV file name of auto-record.
+     * @param bufferSize specifies the maximum number of samples in the ring buffer.
+     * @param columns specifies the columns.
+     */
+    public TrcBufferLogger(String instanceName, int bufferSize, Column... columns)
+    {
+        this(instanceName, bufferSize, TrcTaskMgr.TaskType.INPUT_TASK, 0, columns);
+    }   //TrcBufferLogger
+
+    /**
+     * This method creates a logger with named columns whose buffer holds the given duration of samples. The buffer
+     * size is computed from the sampling interval: the IO loop interval for INPUT_TASK, taskInterval for
+     * STANDALONE_TASK. If the loop runs slower than its interval, the buffer covers more time.
+     *
+     * @param instanceName specifies the instance name, also used in the CSV file name of auto-record.
+     * @param bufferTime specifies how many seconds of samples the buffer holds. Longer recordings keep the most recent
+     *        samples.
+     * @param taskType specifies the task type that takes the samples (INPUT_TASK or STANDALONE_TASK).
+     * @param taskInterval specifies the sampling interval in msec for STANDALONE_TASK, must be greater than zero (a
+     *        tight loop has no fixed interval, so use a constructor with a buffer size instead).
+     * @param columns specifies the columns.
+     * @return the created logger.
+     */
+    public static TrcBufferLogger createByDuration(
+        String instanceName, double bufferTime, TrcTaskMgr.TaskType taskType, long taskInterval, Column... columns)
+    {
+        long intervalMs = taskType == TrcTaskMgr.TaskType.INPUT_TASK? TrcTaskMgr.IO_INTERVAL_MS: taskInterval;
+
+        if (bufferTime <= 0.0 || intervalMs <= 0)
+        {
+            throw new IllegalArgumentException(
+                instanceName + ": bufferTime and the sampling interval must be greater than zero.");
+        }
+
+        int bufferSize = (int) Math.ceil(bufferTime*1000.0/intervalMs);
+        return new TrcBufferLogger(instanceName, bufferSize, taskType, taskInterval, columns);
+    }   //createByDuration
+
+    /**
+     * This method creates a logger with named columns that samples on the IO thread (INPUT_TASK) and whose buffer
+     * holds the given duration of samples, computed from the IO loop interval.
+     *
+     * @param instanceName specifies the instance name, also used in the CSV file name of auto-record.
+     * @param bufferTime specifies how many seconds of samples the buffer holds. Longer recordings keep the most recent
+     *        samples.
+     * @param columns specifies the columns.
+     * @return the created logger.
+     */
+    public static TrcBufferLogger createByDuration(String instanceName, double bufferTime, Column... columns)
+    {
+        return createByDuration(instanceName, bufferTime, TrcTaskMgr.TaskType.INPUT_TASK, 0, columns);
+    }   //createByDuration
+
+    /**
      * This method returns the instance name.
      *
      * @return instance name.
@@ -130,6 +271,185 @@ public class TrcBufferLogger
     {
         return instanceName;
     }   //toString
+
+    /**
+     * This method clears the buffer and starts sampling the named columns. If the logger is already active, it is
+     * restarted.
+     */
+    public void start()
+    {
+        checkColumns();
+        start(columnSource);
+    }   //start
+
+    /**
+     * This method fills in a sample from the named columns.
+     *
+     * @param fields specifies the array to fill in.
+     */
+    private void sampleColumns(double[] fields)
+    {
+        for (int i = 0; i < columns.length; i++)
+        {
+            fields[i] = columns[i].source.getAsDouble();
+        }
+    }   //sampleColumns
+
+    /**
+     * This method throws if the logger was not created with named columns.
+     */
+    private void checkColumns()
+    {
+        if (columns == null)
+        {
+            throw new IllegalStateException(instanceName + ": logger was not created with named columns.");
+        }
+    }   //checkColumns
+
+    /**
+     * This method turns on auto-record: the logger records the named columns while the trigger is true, keeps
+     * recording for tailTime after it turns false (turning true again during the tail continues the same recording),
+     * then dumps the recording on a background thread: to the trace log if it has at most the max trace samples,
+     * otherwise to a CSV file in the trace log folder, with a line in the trace log naming the file. The trigger is
+     * checked once per IO loop.
+     *
+     * @param trigger specifies the method that returns true while recording is wanted, null to turn auto-record off.
+     * @param tailTime specifies how long to keep recording after the trigger turns false, in seconds.
+     */
+    public void setAutoRecord(BooleanSupplier trigger, double tailTime)
+    {
+        checkColumns();
+        if (autoRecordTaskObj == null)
+        {
+            autoRecordTaskObj = TrcTaskMgr.createTask(instanceName + ".autoRecordTask", this::autoRecordTask);
+        }
+
+        autoTrigger = trigger;
+        autoTailTime = tailTime;
+        if (trigger != null)
+        {
+            autoRecordTaskObj.registerTask(TrcTaskMgr.TaskType.INPUT_TASK);
+        }
+        else
+        {
+            autoRecordTaskObj.unregisterTask();
+        }
+    }   //setAutoRecord
+
+    /**
+     * This method sets the maximum number of samples auto-record dumps to the trace log; longer recordings go to a
+     * CSV file.
+     *
+     * @param maxTraceSamples specifies the maximum number of samples dumped to the trace log.
+     */
+    public void setMaxTraceSamples(int maxTraceSamples)
+    {
+        this.maxTraceSamples = maxTraceSamples;
+    }   //setMaxTraceSamples
+
+    /**
+     * This method is called once per IO loop while auto-record is on to start, extend, stop and dump recordings.
+     *
+     * @param taskType specifies the type of task being run.
+     * @param runMode specifies the competition mode that is running.
+     * @param slowPeriodicLoop specifies true if it is running the slow periodic loop on the main robot thread,
+     *        false otherwise.
+     */
+    private void autoRecordTask(TrcTaskMgr.TaskType taskType, TrcRobot.RunMode runMode, boolean slowPeriodicLoop)
+    {
+        BooleanSupplier trigger = autoTrigger;
+
+        if (trigger != null)
+        {
+            if (trigger.getAsBoolean())
+            {
+                if (!active)
+                {
+                    // Don't restart while the previous recording is being dumped, the dump holds the buffer.
+                    if (!dumping)
+                    {
+                        recordStartVoltage = TrcRobot.getBatteryVoltage();
+                        start(columnSource);
+                        recordingPending = true;
+                    }
+                }
+                else
+                {
+                    // Triggered again during the tail: continue the same recording.
+                    synchronized (lock)
+                    {
+                        stopTime = null;
+                    }
+                }
+            }
+            else if (active)
+            {
+                synchronized (lock)
+                {
+                    if (stopTime == null)
+                    {
+                        stopTime = TrcTimer.getCurrentTime() + autoTailTime;
+                    }
+                }
+            }
+            else if (recordingPending && !dumping)
+            {
+                recordingPending = false;
+                dumping = true;
+                new Thread(this::autoDump, instanceName + ".dump").start();
+            }
+        }
+    }   //autoRecordTask
+
+    /**
+     * This method dumps an auto-record recording. It runs on its own thread.
+     */
+    private void autoDump()
+    {
+        try
+        {
+            int sampleCount = getSampleCount();
+            Double endVoltage = TrcRobot.getBatteryVoltage();
+            String header = String.format(
+                Locale.US, "%s: %d samples, battery=%s->%s V", instanceName, sampleCount,
+                recordStartVoltage != null? String.format(Locale.US, "%.2f", recordStartVoltage): "n/a",
+                endVoltage != null? String.format(Locale.US, "%.2f", endVoltage): "n/a");
+
+            if (sampleCount <= maxTraceSamples)
+            {
+                tracer.traceInfo(instanceName, header + ", samples follow.");
+                dump(tracer);
+            }
+            else
+            {
+                String traceLogName = TrcDbgTrace.getTraceLogName();
+
+                if (traceLogName == null)
+                {
+                    tracer.traceWarn(instanceName, header + ", not saved: no trace log is open.");
+                }
+                else
+                {
+                    String filePath =
+                        new File(traceLogName).getParent() + File.separator + TrcTimer.getCurrentTimeString() + "_" +
+                        instanceName + ".csv";
+
+                    if (dumpCsv(filePath))
+                    {
+                        tracer.traceInfo(instanceName, header + ", written to " + filePath);
+                    }
+                    else
+                    {
+                        tracer.traceWarn(instanceName, header + ", failed to write " + filePath);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            dumping = false;
+        }
+    }   //autoDump
 
     /**
      * This method clears the buffer and starts sampling. If the logger is already active, it is restarted.
@@ -332,6 +652,17 @@ public class TrcBufferLogger
     }   //dump
 
     /**
+     * This method dumps all the samples to the trace log in the format of the named columns.
+     *
+     * @param tracer specifies the tracer to log to.
+     */
+    public void dump(TrcDbgTrace tracer)
+    {
+        checkColumns();
+        dump(tracer, traceFormat);
+    }   //dump
+
+    /**
      * This method writes the samples to a CSV file: the header line, then one line per sample with the timestamp in
      * the first column followed by the fields formatted with the given format. The logger must be stopped.
      *
@@ -363,6 +694,18 @@ public class TrcBufferLogger
                 return false;
             }
         }
+    }   //dumpCsv
+
+    /**
+     * This method dumps all the samples to a CSV file with the header and format of the named columns.
+     *
+     * @param filePath specifies the CSV file path.
+     * @return true if the file was written, false otherwise.
+     */
+    public boolean dumpCsv(String filePath)
+    {
+        checkColumns();
+        return dumpCsv(filePath, csvHeader, csvFormat);
     }   //dumpCsv
 
     /**
