@@ -702,6 +702,7 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
         private final Double targetKnownWidth;
         private final double targetGroundOffset;
         private final TrcHomographyMapper homographyMapper;
+        private final long captureNanoTime;
 
         /**
          * Constructor: Creates an instance of the object.
@@ -713,16 +714,19 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
          * @param targetGroundOffset specifies the target offset from ground, can be zero if target is on the ground.
          * @param homographyMapper specifies Homography Mapper to be used to determine target pose, can be null
          *        if not provided.
+         * @param captureNanoTime specifies the frame capture time in nanoseconds, in the TrcTimer.getNanoTime() time
+         *        base.
          */
         public TargetInfo(
             String label, TrcVision.CameraInfo cameraInfo, MatOfPoint contour, Double targetKnownWidth,
-            double targetGroundOffset, TrcHomographyMapper homographyMapper)
+            double targetGroundOffset, TrcHomographyMapper homographyMapper, long captureNanoTime)
         {
             super(label, cameraInfo, null);
             this.contour = contour;
             this.targetKnownWidth = targetKnownWidth;
             this.targetGroundOffset = targetGroundOffset;
             this.homographyMapper = homographyMapper;
+            this.captureNanoTime = captureNanoTime;
         }   //TargetInfo
 
         /**
@@ -741,6 +745,17 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
         //
         // Implement TrcVision.TargetInfo abstract methods.
         //
+
+        /**
+         * This method returns the age of the frame of this detection: the time since the frame was captured.
+         *
+         * @return frame age in seconds.
+         */
+        @Override
+        public double getFrameAge()
+        {
+            return (TrcTimer.getNanoTime() - captureNanoTime)/1_000_000_000.0;
+        }   //getFrameAge
 
         /**
          * This method returns the robot field pose on the ground.
@@ -1342,13 +1357,29 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
     }   //reset
 
     /**
-     * This method is called to process the input image through the pipeline.
+     * This method is called to process the input image through the pipeline. Without the frame capture time, the
+     * current time is used, so the frame age of the detected targets only covers the processing time. Use
+     * process(Mat, long) if the capture time is known.
      *
      * @param input specifies the input image to be processed.
      * @return list of detected objects.
      */
     @Override
     public ArrayList<TrcVision.TargetInfo> process(Mat input)
+    {
+        return process(input, TrcTimer.getNanoTime());
+    }   //process
+
+    /**
+     * This method is called to process the input image through the pipeline.
+     *
+     * @param input specifies the input image to be processed.
+     * @param captureNanoTime specifies the frame capture time in nanoseconds, in the TrcTimer.getNanoTime() time
+     *        base. The platform layer converts its camera's capture time to this time base. It is used for the frame
+     *        age of the detected targets.
+     * @return list of detected objects.
+     */
+    public ArrayList<TrcVision.TargetInfo> process(Mat input, long captureNanoTime)
     {
         ArrayList<TrcVision.TargetInfo> detectedTargetsList = new ArrayList<>();
         double startTime;
@@ -1546,7 +1577,7 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
                             ct.name, cameraInfo, contour,
                             targetKnownWidth != null? targetKnownWidth.getRealWorldWidth((ct.name)): null,
                             targetGroundOffset != null? targetGroundOffset.getOffset(ct.name): 0.0,
-                            homographyMapper));
+                            homographyMapper, captureNanoTime));
                     contour.release();
                 }
                 tracer.traceDebug(instanceName, "DetectedTargets: num=%d", detectedTargetsList.size());

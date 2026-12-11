@@ -50,6 +50,9 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
     public static final double DEF_DRAG_COEFF = 0.0;
     public static final double DEF_TOF_ERROR_THRESHOLD = 0.0001;    // in seconds
     public static final int DEF_MAX_ITERATIONS = 15;
+    // Default turret still window for isTurretStill.
+    public static final double DEF_TURRET_STILL_TOLERANCE = 0.2;    // in degrees
+    public static final double DEF_TURRET_STILL_TIME = 0.25;        // in seconds
 
     /**
      * This class contains a vision detection of the target by the camera on the turret.
@@ -57,19 +60,20 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
     public static class VisionSample
     {
         public final TrcPose2D camToTargetPose;
-        public final double timestampSec;
+        public final double ageSec;
 
         /**
          * Constructor: Creates an instance of the object.
          *
          * @param camToTargetPose specifies the target pose relative to the camera.
-         * @param timestampSec specifies the frame capture time in seconds, in the same time base as
-         *        TrcTimer.getNanoTime()/1e9.
+         * @param ageSec specifies the age of the frame in seconds (time since capture) when the sample is made. It
+         *        is computed by the vision source on its own clock (e.g. FtcVisionAprilTag.TargetInfo.getFrameAge),
+         *        so the vision and robot clocks don't need to match.
          */
-        public VisionSample(TrcPose2D camToTargetPose, double timestampSec)
+        public VisionSample(TrcPose2D camToTargetPose, double ageSec)
         {
             this.camToTargetPose = camToTargetPose;
-            this.timestampSec = timestampSec;
+            this.ageSec = ageSec;
         }   //VisionSample
 
         /**
@@ -80,7 +84,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
         @Override
         public String toString()
         {
-            return "(camToTarget=" + camToTargetPose + ", timestamp=" + timestampSec + ")";
+            return "(camToTarget=" + camToTargetPose + ", age=" + ageSec + ")";
         }   //toString
     }   //class VisionSample
 
@@ -105,6 +109,8 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
         private int maxIterations = DEF_MAX_ITERATIONS;
         private double exitDelay = 0.0;
         private BooleanSupplier panAngleValidSupplier = null;
+        private double turretStillTolerance = DEF_TURRET_STILL_TOLERANCE;
+        private double turretStillTime = DEF_TURRET_STILL_TIME;
 
         /**
          * This method returns the string form of the params.
@@ -123,7 +129,8 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
                    ",dragCoeff=" + dragCoeff +
                    ",tofErrorThreshold=" + tofErrorThreshold +
                    ",maxIterations=" + maxIterations +
-                   ",exitDelay=" + exitDelay + "}";
+                   ",exitDelay=" + exitDelay +
+                   ",turretStill=" + turretStillTolerance + "/" + turretStillTime + "}";
         }   //toString
 
         /**
@@ -299,12 +306,30 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
             return this;
         }   //setPanAngleValid
 
+        /**
+         * This method sets the turret still window for isTurretStill. The default is DEF_TURRET_STILL_TOLERANCE and
+         * DEF_TURRET_STILL_TIME.
+         *
+         * @param tolerance specifies the pan angle tolerance in degrees within which the turret counts as still.
+         * @param time specifies the time in seconds the turret must stay within the tolerance.
+         * @return this object for chaining.
+         */
+        public Params setTurretStillWindow(double tolerance, double time)
+        {
+            this.turretStillTolerance = tolerance;
+            this.turretStillTime = time;
+            return this;
+        }   //setTurretStillWindow
+
     }   //class Params
 
     public final TrcDbgTrace tracer;
     private final String instanceName;
     private final TrcShooter shooter;
     private final Params params;
+    private Double stillPanAngle = null;
+    private double stillStartTime = 0.0;
+    private double lastStillCheckTime = 0.0;
 
     /**
      * Constructor: Creates an instance of the object.
@@ -441,8 +466,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
                 // the turret angle and shift it to the turret center, so it is in the same robot-oriented frame as
                 // the odometry path. The frame was captured earlier: estimate the turret angle at capture time from
                 // its velocity.
-                double latency = TrcUtil.clipRange(
-                    TrcTimer.getNanoTime()/1_000_000_000.0 - visionSample.timestampSec, 0.0, MAX_VISION_LATENCY);
+                double latency = TrcUtil.clipRange(visionSample.ageSec, 0.0, MAX_VISION_LATENCY);
                 double panAtFrame = shooter.getPanAngle() - shooter.getPanVelocity()*latency;
                 TrcPose2D turretHeading = new TrcPose2D(0.0, 0.0, panAtFrame);
                 targetPose = turretHeading.addRelativePose(params.camPoseOnTurret)
@@ -472,7 +496,65 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
     }   //getShooterToTargetPose
 
     /**
-     * This method computes the camera pose on the robot given the turret angle.
+     * This method checks if the camera is mounted on the turret, i.e. the camera pose on the turret is set
+     * (Params.setCameraPoseOnTurret). A robot can have a turret with the camera mounted elsewhere.
+     *
+     * @return true if the camera is on the turret, false otherwise.
+     */
+    public boolean isCameraOnTurret()
+    {
+        return params.camPoseOnTurret != null;
+    }   //isCameraOnTurret
+
+    /**
+     * This method checks if the turret is still: the pan angle is valid and has stayed within the still tolerance
+     * for the still time (see Params.setTurretStillWindow). A time window works at any loop rate and doesn't pass a
+     * moving turret when two loops read the same cached encoder value. Call it every loop while it matters; a gap
+     * longer than the still time restarts the window. A shooter without a pan motor is always still.
+     * <p>
+     * It matters for vision localization only when the camera is mounted on the turret (isCameraOnTurret): vision
+     * localization needs the camera still, which then means the turret still, because the camera pose is computed
+     * from the current turret angle, not the angle at frame time, so a moving turret adds heading error. Use it as
+     * the TrcVisionLocalizer camera still check (TrcVisionLocalizer.Params.setCameraStillCheck) in that case only.
+     * A camera that is not on the turret doesn't move with it and doesn't need this check.
+     *
+     * @return true if the turret is still, false otherwise.
+     */
+    public boolean isTurretStill()
+    {
+        Double panAngle = shooter.getPanAngle();
+        double currTime = TrcTimer.getCurrentTime();
+        boolean still;
+
+        if (panAngle == null)
+        {
+            // No pan motor, nothing moves.
+            still = true;
+        }
+        else if (params.panAngleValidSupplier != null && !params.panAngleValidSupplier.getAsBoolean())
+        {
+            stillPanAngle = null;
+            still = false;
+        }
+        else
+        {
+            if (stillPanAngle == null || currTime - lastStillCheckTime > params.turretStillTime ||
+                Math.abs(panAngle - stillPanAngle) > params.turretStillTolerance)
+            {
+                // Turret moved, first check or not checked for a while: restart the still window here.
+                stillPanAngle = panAngle;
+                stillStartTime = currTime;
+            }
+            still = currTime - stillStartTime >= params.turretStillTime;
+        }
+        lastStillCheckTime = currTime;
+
+        return still;
+    }   //isTurretStill
+
+    /**
+     * This method computes the camera pose on the robot given the turret angle. It is for a camera mounted on the
+     * turret (see isCameraOnTurret); without the camera pose on the turret, it returns the turret center pose.
      *
      * @param turretAngle specifies the turret angle in degrees.
      * @return camera pose relative to the robot center.
@@ -487,7 +569,8 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
 
     /**
      * This method returns the robot field pose from the camera field pose given by vision, using the current turret
-     * angle.
+     * angle. It is for a camera mounted on the turret (see isCameraOnTurret); a camera fixed on the robot doesn't
+     * need it.
      *
      * @param camFieldPose specifies the camera field pose from vision.
      * @return robot field pose, null if camFieldPose is null.

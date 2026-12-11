@@ -39,6 +39,8 @@ import trclib.robotcore.TrcDbgTrace;
 public class TrcVision
 {
     private static final String moduleName = TrcVision.class.getSimpleName();
+    // Pitch and roll tolerance for TargetInfo.isPoseSolutionValid.
+    public static final double DEF_POSE_SOLUTION_TOLERANCE = 10.0;  // in degrees
 
     /**
      * This class contains the Camera Lens info used by OpenCV SolvePnP.
@@ -321,6 +323,15 @@ public class TrcVision
          */
         public abstract Point[] getRotatedRectVertices();
 
+        /**
+         * This method returns the age of the frame of this detection: the time since the frame was captured. Each
+         * vision provider computes it on its own clock, so users don't need to know the provider's time base (e.g.
+         * for latency correction in TrcVisionLocalizer).
+         *
+         * @return frame age in seconds.
+         */
+        public abstract double getFrameAge();
+
         //
         // Detected target info.
         //
@@ -386,6 +397,42 @@ public class TrcVision
 
             return targetPose3d;
         }   //getTargetPose3d
+
+        /**
+         * This method checks if the pose solution of an AprilTag detection is plausible: its measured pitch and roll
+         * must be within the tolerance of the AprilTag field pose given by the field pose callback (the robot is
+         * level on the field). It rejects the mirror image solutions of the AprilTag pose ambiguity, which can put
+         * the robot far off. Good solutions are typically within a few degrees. The field pose must have the AprilTag
+         * pitch and roll in the same convention as getTargetPose3d. It applies to AprilTag detections of any vision
+         * provider; other targets have no field pose callback and usually no 3D pose.
+         *
+         * @param angleTolerance specifies the pitch and roll tolerance in degrees.
+         * @return true if the pose solution is plausible or there is no field pose to check against, false if it is
+         *         not plausible or there is no 3D pose.
+         */
+        public boolean isPoseSolutionValid(double angleTolerance)
+        {
+            TrcPose3D measuredPose = getTargetPose3d();
+            TrcPose3D fieldPose =
+                aprilTagFieldPoseCallback != null? aprilTagFieldPoseCallback.getFieldPose(this): null;
+
+            return measuredPose != null &&
+                   (fieldPose == null ||
+                    Math.abs(TrcUtil.normalizeAngle(measuredPose.pitch - fieldPose.pitch)) <= angleTolerance &&
+                    Math.abs(TrcUtil.normalizeAngle(measuredPose.roll - fieldPose.roll)) <= angleTolerance);
+        }   //isPoseSolutionValid
+
+        /**
+         * This method checks if the pose solution of the detection is plausible with the default tolerance
+         * DEF_POSE_SOLUTION_TOLERANCE. See isPoseSolutionValid(double).
+         *
+         * @return true if the pose solution is plausible or there is no field pose to check against, false if it is
+         *         not plausible or there is no 3D pose.
+         */
+        public boolean isPoseSolutionValid()
+        {
+            return isPoseSolutionValid(DEF_POSE_SOLUTION_TOLERANCE);
+        }   //isPoseSolutionValid
 
         /**
          * This method is called to compute robot pose with the given target field pose.
