@@ -511,6 +511,9 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
 
         /**
          * This method adds a set of color thresholds. It allows the same pipeline to detect different color blobs.
+         * Sets added with the same name are one color with several ranges: their masks are combined (OR) before
+         * finding contours, so a blob whose color spans the ranges is detected as one. For example, red in HSV wraps
+         * around the ends of the hue range and needs one range at each end.
          *
          * @param name specifies the name of the color ranges. This will be used to label the detected object.
          * @param enabled specifies true to enable this color threshold set, false to disable.
@@ -1206,6 +1209,7 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
     private final AtomicReference<ArrayList<TrcVision.TargetInfo>> detectedTargetsUpdate = new AtomicReference<>();
     private int intermediateStep = 0;
     private Mat roiMask = null;
+    private Mat extraRangeMask = null;
     private TrcVisionPerformanceMetrics performanceMetrics = null;
 
     /**
@@ -1324,6 +1328,32 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
     }   //isColorThresholdsEnabled
 
     /**
+     * This method checks if an earlier enabled color threshold set has the same name as the given one, i.e. the
+     * color was already processed with all its ranges combined.
+     *
+     * @param ctIndex specifies the index of the color threshold set.
+     * @return true if the color was already processed, false otherwise.
+     */
+    private boolean isColorProcessed(int ctIndex)
+    {
+        ColorThresholds ct = pipelineParams.colorThresholdSets[ctIndex];
+        boolean processed = false;
+
+        for (int i = 0; i < ctIndex; i++)
+        {
+            ColorThresholds otherCt = pipelineParams.colorThresholdSets[i];
+
+            if (otherCt.enabled && otherCt.name.equals(ct.name))
+            {
+                processed = true;
+                break;
+            }
+        }
+
+        return processed;
+    }   //isColorProcessed
+
+    /**
      * This method checks if the mat is the same type as expected. If not, it will recreate the mat with the expected
      * type and size.
      *
@@ -1427,10 +1457,13 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
             {
                 pipelineParams.buildColorThresholdSets();
             }
-            for (ColorThresholds ct : pipelineParams.colorThresholdSets)
+            for (int ctIndex = 0; ctIndex < pipelineParams.colorThresholdSets.length; ctIndex++)
             {
+                ColorThresholds ct = pipelineParams.colorThresholdSets[ctIndex];
+
                 tracer.traceDebug(instanceName, "ColorThreshold: colorThreshold=%s", ct);
-                if (!ct.enabled) continue;
+                // A color with several ranges is processed once, at its first enabled range.
+                if (!ct.enabled || isColorProcessed(ctIndex)) continue;
 
                 ArrayList<MatOfPoint> contoursOutput = new ArrayList<>();
 
@@ -1441,6 +1474,22 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
                 setExpectedMatType(output, input.size(), CvType.CV_8UC1);
                 tracer.traceDebug(instanceName, "[%d] inRange: type0x%02x", matIndex, output.type());
                 Core.inRange(input, new Scalar(ct.lowThresholds), new Scalar(ct.highThresholds), output);
+                // Combine (OR) the other enabled ranges of the same color.
+                for (int i = ctIndex + 1; i < pipelineParams.colorThresholdSets.length; i++)
+                {
+                    ColorThresholds otherCt = pipelineParams.colorThresholdSets[i];
+
+                    if (otherCt.enabled && otherCt.name.equals(ct.name))
+                    {
+                        if (extraRangeMask == null) extraRangeMask = new Mat();
+                        setExpectedMatType(extraRangeMask, input.size(), CvType.CV_8UC1);
+                        tracer.traceDebug(instanceName, "[%d] inRange OR: colorThreshold=%s", matIndex, otherCt);
+                        Core.inRange(
+                            input, new Scalar(otherCt.lowThresholds), new Scalar(otherCt.highThresholds),
+                            extraRangeMask);
+                        Core.bitwise_or(output, extraRangeMask, output);
+                    }
+                }
                 input = output;
                 // Do morphology.
                 if (pipelineParams.morphology.enabled)
