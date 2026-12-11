@@ -40,6 +40,7 @@ import trclib.robotcore.TrcWatchdogMgr;
 public class TrcTimer
 {
     private static final String moduleName = TrcTimer.class.getSimpleName();
+    public static final String DEF_TIME_STRING_FORMAT = "yyyyMMdd@HHmmss";
     public static final TrcDbgTrace staticTracer = new TrcDbgTrace();
 
     /**
@@ -386,8 +387,7 @@ public class TrcTimer
      */
     public static String getCurrentTimeString(String format)
     {
-        SimpleDateFormat dateFormat = new SimpleDateFormat(format, Locale.US);
-        return dateFormat.format(new Date());
+        return getTimeString(System.currentTimeMillis(), format);
     }   //getCurrentTimeString
 
     /**
@@ -397,8 +397,32 @@ public class TrcTimer
      */
     public static String getCurrentTimeString()
     {
-        return getCurrentTimeString("yyyyMMdd@HHmmss");
+        return getCurrentTimeString(DEF_TIME_STRING_FORMAT);
     }   //getCurrentTimeString
+
+    /**
+     * This method returns the time stamp of the given epoch time with the specified format.
+     *
+     * @param epochMillis specifies the epoch time in msec (e.g. from getCurrentTimeMillis).
+     * @param format specifies the time stamp format.
+     * @return time stamp string with the specified format.
+     */
+    public static String getTimeString(long epochMillis, String format)
+    {
+        SimpleDateFormat dateFormat = new SimpleDateFormat(format, Locale.US);
+        return dateFormat.format(new Date(epochMillis));
+    }   //getTimeString
+
+    /**
+     * This method returns the time stamp of the given epoch time with the default format.
+     *
+     * @param epochMillis specifies the epoch time in msec (e.g. from getCurrentTimeMillis).
+     * @return time stamp string with the default format.
+     */
+    public static String getTimeString(long epochMillis)
+    {
+        return getTimeString(epochMillis, DEF_TIME_STRING_FORMAT);
+    }   //getTimeString
 
     /**
      * This method puts the current thread to sleep for the given time in msec. It handles InterruptException where

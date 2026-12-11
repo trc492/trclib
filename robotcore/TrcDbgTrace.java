@@ -79,6 +79,8 @@ public class TrcDbgTrace
     private static DbgLog dbgLog = null;
     private static TrcDbgTrace globalTracer = null;
     private static TrcTraceLogger traceLogger = null;
+    // Epoch time in msec of the start of the robot mode logged in the trace log, null if not marked.
+    private static Long traceLogModeStartTime = null;
 
     private MsgLevel msgLevel = MsgLevel.INFO;
 
@@ -184,6 +186,7 @@ public class TrcDbgTrace
         if (traceLogger == null)
         {
             traceLogger = new TrcTraceLogger(logFileName);
+            traceLogModeStartTime = null;
             success = true;
         }
         else
@@ -195,16 +198,58 @@ public class TrcDbgTrace
     }   //openTraceLog
 
     /**
-     * This method closes the trace log file and optionally renames it.
+     * This method marks the start of the robot mode in the trace log (e.g. the start of Autonomous). When the log is
+     * renamed at close, its date-time stamp is the time of this mark instead of the time the log was opened, so the
+     * log name gives the match time even if the log was opened earlier (e.g. at Init or in Disabled mode). The
+     * platform library calls it at the start of each robot mode. It only saves the time: the date-time string is
+     * formatted at close. It does nothing if no trace log is opened.
+     */
+    public static void markModeStart()
+    {
+        if (traceLogger != null)
+        {
+            traceLogModeStartTime = TrcTimer.getCurrentTimeMillis();
+        }
+    }   //markModeStart
+
+    /**
+     * This method closes the trace log file and optionally renames it. The new name starts with the date-time stamp
+     * of the robot mode start (see markModeStart), or of when the log was opened if no mode start was marked.
      *
-     * @param fileName specifies the filename without extension to rename the log to, null if no renaming.
+     * @param fileName specifies the filename without date-time stamp and extension to rename the log to
+     *        ({@code <timestamp>!<fileName>.log}), null if no renaming.
      */
     public static void closeTraceLog(String fileName)
     {
         if (traceLogger != null)
         {
-            traceLogger.closeLogger(fileName);
+            String newName = null;
+
+            if (fileName != null)
+            {
+                String timestamp;
+
+                if (traceLogModeStartTime != null)
+                {
+                    timestamp = TrcTimer.getTimeString(traceLogModeStartTime);
+                }
+                else
+                {
+                    // Log file name: <timestamp>[!<name>].log
+                    String logName = new File(traceLogger.toString()).getName();
+                    int endIndex = logName.indexOf('!');
+
+                    if (endIndex == -1)
+                    {
+                        endIndex = logName.lastIndexOf('.');
+                    }
+                    timestamp = logName.substring(0, endIndex);
+                }
+                newName = timestamp + "!" + fileName;
+            }
+            traceLogger.closeLogger(newName);
             traceLogger = null;
+            traceLogModeStartTime = null;
         }
     }   //closeTraceLog
 
