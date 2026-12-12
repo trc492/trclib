@@ -30,11 +30,24 @@ import trclib.robotcore.TrcEvent;
 /**
  * This class implements a generic platform independent subsystem. It is intended to be extended by a subsystem class
  * that must implement a set of common subsystem abstract methods.
+ * <p>
+ * Tuning: a subsystem can expose tune items (e.g. one per PID controlled motor), identified by name. Every tune item
+ * follows the same process, driven by the static methods of this class:
+ * <ol>
+ * <li>loadTuneParams(name): the subsystem copies the item's current tune parameters (PID, tolerance, target) to the
+ * Dashboard and the item is selected for graphing (getTuneItemName).</li>
+ * <li>The tune parameters are edited on the Dashboard.</li>
+ * <li>performTuneAction(action, name): the subsystem applies all Dashboard tune parameters to the item
+ * (updateParamsFromDashboard), then moves it (tuneSubsystem): to the Dashboard target (GoToTarget) or to the next
+ * preset target (NextTargetUp/NextTargetDown, which also writes the new target to the Dashboard). Stop stops the
+ * item without applying parameters.</li>
+ * </ol>
  */
 public abstract class TrcSubsystem<Action>
 {
     private static final String moduleName = TrcSubsystem.class.getSimpleName();
     private static final ArrayList<SubsystemInfo> subsystemList = new ArrayList<>();
+    private static String tuneItemName = null;
     protected final String instanceName;
 
     private static class SubsystemInfo
@@ -50,10 +63,15 @@ public abstract class TrcSubsystem<Action>
 
     }   //class SubsystemInfo
 
+    /**
+     * This enum specifies the tune actions that move a tune item (see performTuneAction).
+     */
     public enum TuneAction
     {
-        SetNextTuneTargetUp,
-        SetNextTuneTargetDown
+        GoToTarget,
+        NextTargetUp,
+        NextTargetDown,
+        Stop
     }   //enum TuneAction
 
     //
@@ -96,12 +114,15 @@ public abstract class TrcSubsystem<Action>
     public abstract void subsystemAction(Action action, Object context);
 
     /**
-     * This method is called to perform the subsystem tune action.
+     * This method is called to move the tune item if the subsystem owns it, after its tune parameters were applied
+     * from the Dashboard (except for Stop): GoToTarget moves it to the Dashboard target; NextTargetUp/NextTargetDown
+     * move it to the next preset target and write that target to the Dashboard; Stop stops it. Do nothing if the
+     * subsystem doesn't own the tune item.
      *
-     * @param action specifies the subsystem tune action to perform.
-     * @param tuneSubsystemName specifies the subsystem object to tune.
+     * @param action specifies the tune action to perform.
+     * @param tuneItemName specifies the name of the tune item.
      */
-    public abstract void tuneSubsystem(TuneAction action, String tuneSubsystemName);
+    public abstract void tuneSubsystem(TuneAction action, String tuneItemName);
 
     /**
      * This method is called to publish the NetworkTable entries for the subsystem to the Dashboard at Subsystem
@@ -119,18 +140,21 @@ public abstract class TrcSubsystem<Action>
     public abstract int updateStatus(int lineNum, boolean slowLoop);
 
     /**
-     * This method is called to update subsystem parameter to the Dashboard.
+     * This method is called to copy the current tune parameters (e.g. PID, tolerance, target) of the tune item to the
+     * Dashboard if the subsystem owns it. Do nothing if the subsystem doesn't own the tune item.
      *
-     * @param subsystemName specifies the name of the subsystem to be updated.
+     * @param tuneItemName specifies the name of the tune item.
      */
-    public abstract void updateParamsToDashboard(String subsystemName);
+    public abstract void updateParamsToDashboard(String tuneItemName);
 
     /**
-     * This method is called to update subsystem parameters from the Dashboard.
+     * This method is called to apply the Dashboard tune parameters to the tune item if the subsystem owns it. It only
+     * applies parameters, it doesn't move the item (see tuneSubsystem). Do nothing if the subsystem doesn't own the
+     * tune item.
      *
-     * @param subsystemName specifies the name of the subsystem to be updated.
+     * @param tuneItemName specifies the name of the tune item.
      */
-    public abstract void updateParamsFromDashboard(String subsystemName);
+    public abstract void updateParamsFromDashboard(String tuneItemName);
 
     /**
      * Constructor: Creates an instance of the object.
@@ -171,6 +195,7 @@ public abstract class TrcSubsystem<Action>
     public static void clearSubsystemList()
     {
         subsystemList.clear();
+        tuneItemName = null;
     }   //clearSubsystemList
 
     /**
@@ -292,52 +317,54 @@ public abstract class TrcSubsystem<Action>
     }   //publishToDashboardAll
 
     /**
-     * This method updates parameters to the Dashboard from the specified subsystems.
+     * This method returns the name of the tune item selected by loadTuneParams or performTuneAction. Subsystems use
+     * it to graph the tune item on the Dashboard.
      *
-     * @param subsystemName specifies the name of the subsystem to be updated.
+     * @return tune item name, null if none selected.
      */
-    public static void updateSubsystemParamsToDashboard(String subsystemName)
+    public static String getTuneItemName()
     {
-        if (subsystemName != null && !subsystemName.isEmpty())
-        {
-            for (SubsystemInfo subsystemInfo: subsystemList)
-            {
-                subsystemInfo.subsystem.updateParamsToDashboard(subsystemName);
-            }
-        }
-    }   //updateSubsystemParamsToDashboard
+        return tuneItemName;
+    }   //getTuneItemName
 
     /**
-     * This method updates parameters from the Dashboard to the specified subsystems.
+     * This method copies the current tune parameters of the tune item to the Dashboard and selects it for graphing.
      *
-     * @param subsystemName specifies the name of the subsystem to be updated.
+     * @param tuneItemName specifies the name of the tune item.
      */
-    public static void updateSubsystemParamsFromDashboard(String subsystemName)
+    public static void loadTuneParams(String tuneItemName)
     {
-        if (subsystemName != null && !subsystemName.isEmpty())
+        if (tuneItemName != null && !tuneItemName.isEmpty())
         {
+            TrcSubsystem.tuneItemName = tuneItemName;
             for (SubsystemInfo subsystemInfo: subsystemList)
             {
-                subsystemInfo.subsystem.updateParamsFromDashboard(subsystemName);
+                subsystemInfo.subsystem.updateParamsToDashboard(tuneItemName);
             }
         }
-    }   //updateSubsystemParamsFromDashboard
+    }   //loadTuneParams
 
     /**
-     * This method performs the subsystem tune action for all subsystems.
+     * This method performs a tune action on the tune item and selects it for graphing. Except for Stop, it first
+     * applies all Dashboard tune parameters to the item, so edited parameters always take effect with any move.
      *
-     * @param action specifies the subsystem tune action to perform.
-     * @param tuneSubsystemName specifies the subsystem object to tune.
+     * @param action specifies the tune action to perform.
+     * @param tuneItemName specifies the name of the tune item.
      */
-    public static void performTuneSubsystemAction(TuneAction action, String tuneSubsystemName)
+    public static void performTuneAction(TuneAction action, String tuneItemName)
     {
-        if (tuneSubsystemName != null && !tuneSubsystemName.isEmpty())
+        if (tuneItemName != null && !tuneItemName.isEmpty())
         {
+            TrcSubsystem.tuneItemName = tuneItemName;
             for (SubsystemInfo subsystemInfo: subsystemList)
             {
-                subsystemInfo.subsystem.tuneSubsystem(action, tuneSubsystemName);
+                if (action != TuneAction.Stop)
+                {
+                    subsystemInfo.subsystem.updateParamsFromDashboard(tuneItemName);
+                }
+                subsystemInfo.subsystem.tuneSubsystem(action, tuneItemName);
             }
         }
-    }   //performTuneSubsystemAction
+    }   //performTuneAction
 
 }   //class TrcSubsystem
