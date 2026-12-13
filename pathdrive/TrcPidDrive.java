@@ -25,7 +25,6 @@ package trclib.pathdrive;
 import java.util.function.DoubleSupplier;
 
 import trclib.controller.TrcPidController;
-import trclib.driverio.TrcTone;
 import trclib.robotcore.TrcLoopProfiler;
 import trclib.robotcore.TrcRobot;
 import trclib.robotcore.TrcTaskMgr;
@@ -76,9 +75,6 @@ public class TrcPidDrive
         CURVE
     }   //enum TurnMode
 
-    private static final double DEF_BEEP_FREQUENCY = 880.0; //in Hz
-    private static final double DEF_BEEP_DURATION = 0.2;    //in seconds
-
     public final TrcDbgTrace tracer;
     private final String instanceName;
     private final TrcDriveBase driveBase;
@@ -105,9 +101,6 @@ public class TrcPidDrive
 //    private StuckWheelHandler stuckWheelHandler = null;
 //    private double stuckTimeout = 0.0;
     private TurnMode turnMode = TurnMode.IN_PLACE;
-    private TrcTone beepDevice = null;
-    private double beepFrequency = DEF_BEEP_FREQUENCY;
-    private double beepDuration = DEF_BEEP_DURATION;
     private TrcEvent notifyEvent = null;
     private double expiredTime = 0.0;
     private double manualX = 0.0;
@@ -441,32 +434,6 @@ public class TrcPidDrive
     {
         return turnMode;
     }   //getTurnMode
-
-    /**
-     * This method sets the beep device and the beep tones so that it can play beeps when motor stalled or if the
-     * limit switches are activated/deactivated.
-     *
-     * @param beepDevice specifies the beep device object.
-     * @param beepFrequency specifies the beep frequency.
-     * @param beepDuration specifies the beep duration.
-     */
-    public synchronized void setBeep(TrcTone beepDevice, double beepFrequency, double beepDuration)
-    {
-        this.beepDevice = beepDevice;
-        this.beepFrequency = beepFrequency;
-        this.beepDuration = beepDuration;
-    }   //setBeep
-
-    /**
-     * This method sets the beep device so that it can play beeps at default frequency and duration when motor
-     * stalled or if the limit switches are activated/deactivated.
-     *
-     * @param beepDevice specifies the beep device object.
-     */
-    public void setBeep(TrcTone beepDevice)
-    {
-        setBeep(beepDevice, DEF_BEEP_FREQUENCY, DEF_BEEP_DURATION);
-    }   //setBeep
 
     /**
      * This method enables/disables stall detection.
@@ -1431,10 +1398,6 @@ public class TrcPidDrive
 
         if (stalled || expired)
         {
-            if (beepDevice != null)
-            {
-                beepDevice.playTone(beepFrequency, beepDuration);
-            }
             tracer.traceInfo(instanceName, "Stalled=" + stalled + ", Expired=" + expired);
         }
 

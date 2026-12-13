@@ -667,7 +667,7 @@ public class TrcShooter implements TrcExclusiveSubsystem
      */
     private void appendFlywheelState(StringBuilder msg, String suffix, TrcMotor motor, Double rpm, Double targetRpm)
     {
-        TrcPidController velPidCtrl = motor.getVelPidCtrl();
+        TrcPidController velPidCtrl = motor.getVelocityPidController();
 
         msg.append(String.format(
             Locale.US, ", rpm%s=%.0f, targetRpm%s=%.0f, power%s=%.2f, bangBang%s=%s",
@@ -739,7 +739,7 @@ public class TrcShooter implements TrcExclusiveSubsystem
                 "bangBang" + suffix, "%.0f",
                 () ->
                 {
-                    TrcPidController velPidCtrl = motor.getVelPidCtrl();
+                    TrcPidController velPidCtrl = motor.getVelocityPidController();
                     return velPidCtrl != null && velPidCtrl.isBangBangModeEnabled()? 1.0: 0.0;
                 }));
     }   //addFlywheelColumns

@@ -22,14 +22,13 @@
 
 package trclib.controller;
 
-import java.util.EmptyStackException;
-import java.util.Stack;
 import java.util.function.DoubleSupplier;
 
 import trclib.dataprocessor.TrcUtil;
 import trclib.dataprocessor.TrcWarpSpace;
 import trclib.driverio.TrcDashboard;
 import trclib.robotcore.TrcDbgTrace;
+import trclib.robotcore.TrcRobot;
 import trclib.sensor.TrcRobotBattery;
 import trclib.timer.TrcTimer;
 
@@ -38,18 +37,31 @@ import trclib.timer.TrcTimer;
  * from a feedback device to calculate the output power of an effector usually a motor or a set of motors. It also
  * supports Feed Forward if provided. Feed Forward control does not rely on any feedback devices, it derives its
  * output from velocity and/or acceleration set points.
+ * <p>
+ * Position control: the set point is a position. FFCoefficients use the velocity and acceleration set points of a
+ * motion profile (calculates velSetpoint and accelSetpoint). Leave kF at zero.
+ * <p>
+ * Velocity control: the set point is a velocity. The caller passes the target velocity as both the position set
+ * point and the velocity set point, and the rate of change of the target velocity as the acceleration set point. So,
+ * FFCoefficients give kS*sign(v) + kV*v + kA*a. kF*setpoint is the same as kV and is kept for compatibility.
+ * <p>
+ * With voltage gain enabled (setVoltageGainEnabled), the gains scale the error into volts instead of power, and the
+ * sum of the terms is divided by the battery voltage to get power, so the result doesn't change as the battery
+ * drains. This is what characterized feedforward gains (in volts) need. The returned output is power either way.
  */
 public class TrcPidController
 {
     public static final double DEF_SETTLING_TIME = 0.2;
+    public static final double DEF_NOMINAL_VOLTAGE = 12.0;
+    private static final double BATTERY_READ_INTERVAL = 0.5;    // in seconds
     private static final double DEF_STALL_DETECTION_DELAY = 0.5;
     private static final double DEF_STALL_DETECTION_TIMEOUT = 0.2;
     private static final double DEF_STALL_ERR_RATE_THRESHOLD = 0.1;
 
     /**
      * This class encapsulates all the PIDF coefficients into a single object and makes it more efficient to pass
-     * them around. All coefficients are declared final, so they cannot change once created. If you need to change
-     * any coefficient values, you must create a new instance.
+     * them around. The coefficients can be changed in place (e.g. by Dashboard tuning, or setAs); a PID controller
+     * using this object sees the change at its next calculation.
      */
     public static class PidCoefficients
     {
@@ -65,7 +77,8 @@ public class TrcPidController
          * @param kP specifies the Proportional coefficient.
          * @param kI specifies the Integral coefficient.
          * @param kD specifies the Differential coefficient.
-         * @param kF specifies the Feed forward coefficient.
+         * @param kF specifies the Feed forward coefficient applied to the set point. Only meaningful for velocity
+         *        control (same as FFCoefficients.kV), keep zero for position control.
          * @param iZone specifies the maximum magnitude of error to allow integral control.
          */
         public PidCoefficients(double kP, double kI, double kD, double kF, double iZone)
@@ -83,7 +96,8 @@ public class TrcPidController
          * @param kP specifies the Proportional coefficient.
          * @param kI specifies the Integral coefficient.
          * @param kD specifies the Differential coefficient.
-         * @param kF specifies the Feed forward coefficient.
+         * @param kF specifies the Feed forward coefficient applied to the set point. Only meaningful for velocity
+         *        control (same as FFCoefficients.kV), keep zero for position control.
          */
         public PidCoefficients(double kP, double kI, double kD, double kF)
         {
@@ -130,8 +144,8 @@ public class TrcPidController
 
     /**
      * This class encapsulates all the FeedForward coefficients into a single object and makes it more efficient to
-     * pass them around. All coefficients are declared final, so they cannot change once created. If you need to change
-     * any coefficient values, you must create a new instance.
+     * pass them around. The model is output = kS*sign(velocity) + kV*velocity + kA*acceleration, using the velocity
+     * and acceleration set points. The coefficients can be changed in place.
      */
     public static class FFCoefficients
     {
@@ -142,27 +156,39 @@ public class TrcPidController
         /**
          * Constructor: Create an instance of the object.
          *
-         * @param kS specifies the Static gain.
-         * @param kV specifies the Velocity gain.
-         * @param kA specifies the Acceleration gain.
+         * @param kS specifies the Static gain (output to overcome static friction).
+         * @param kV specifies the Velocity gain (output per unit of velocity).
+         * @param kA specifies the Acceleration gain (output per unit of acceleration).
          */
         public FFCoefficients(double kS, double kV, double kA)
         {
-            this.kS = kS;
+            this.kS = Math.abs(kS);
             this.kV = Math.abs(kV);
             this.kA = Math.abs(kA);
         }   //FFCoefficients
 
         /**
-         * This method returns all PID coefficients in string form.
+         * This method returns all FeedForward coefficients in string form.
          *
-         * @return PID coefficients string.
+         * @return FeedForward coefficients string.
          */
         @Override
         public String toString()
         {
             return "(SVA:" + kS + "," + kV + "," + kA + ")";
         }   //toString
+
+        /**
+         * This method copies the other FFCoefficients object to this one.
+         *
+         * @param other specifies the other FFCoefficients object.
+         */
+        public void setAs(FFCoefficients other)
+        {
+            this.kS = other.kS;
+            this.kV = other.kV;
+            this.kA = other.kA;
+        }   //setAs
 
     }   //class FFCoefficients
 
@@ -254,13 +280,17 @@ public class TrcPidController
     private boolean noOscillation = false;
     private boolean squidModeEnabled = false;
     private boolean resetIntegralOnSignChange = false;
+    private boolean voltageGainEnabled = false;
     private double minOutput = -1.0;
     private double maxOutput = 1.0;
     private double minIntegral = -1.0;
     private double maxIntegral = 1.0;
     private double outputLimit = 1.0;
     private Double rampRate = null;
-    private final Stack<Double> outputLimitStack = new Stack<>();
+    // Battery voltage shared by all PID controllers, read at most every BATTERY_READ_INTERVAL.
+    private static final Object batteryLock = new Object();
+    private static double batteryVoltage = DEF_NOMINAL_VOLTAGE;
+    private static Double batteryReadTime = null;
     private final PidCtrlState pidCtrlState = new PidCtrlState();
 
     /**
@@ -434,6 +464,60 @@ public class TrcPidController
     }   //setResetIntegralOnSignChange
 
     /**
+     * This method enables/disables voltage gain. When enabled, the PID and FeedForward gains scale the error into
+     * volts instead of power, and the sum of the terms is divided by the battery voltage (TrcRobot.getBatteryVoltage,
+     * DEF_NOMINAL_VOLTAGE if not available) to get power. Use it with gains in volts (e.g. characterized feedforward
+     * gains) so the output does not change as the battery drains. The output, output range, integral range and ramp
+     * rate stay in power units.
+     *
+     * @param enabled specifies true if the gains are in volts, false if they are in power.
+     */
+    public void setVoltageGainEnabled(boolean enabled)
+    {
+        synchronized (pidCtrlState)
+        {
+            this.voltageGainEnabled = enabled;
+        }
+    }   //setVoltageGainEnabled
+
+    /**
+     * This method checks if voltage gain is enabled (the gains are in volts).
+     *
+     * @return true if voltage gain is enabled, false otherwise.
+     */
+    public boolean isVoltageGainEnabled()
+    {
+        synchronized (pidCtrlState)
+        {
+            return voltageGainEnabled;
+        }
+    }   //isVoltageGainEnabled
+
+    /**
+     * This method returns the battery voltage for voltage gain. All PID controllers share one reading, taken
+     * at most every BATTERY_READ_INTERVAL because reading the battery can be slow on some platforms.
+     *
+     * @return battery voltage, DEF_NOMINAL_VOLTAGE if not available.
+     */
+    private static double getBatteryVoltage()
+    {
+        synchronized (batteryLock)
+        {
+            double currTime = TrcTimer.getCurrentTime();
+
+            if (batteryReadTime == null || currTime - batteryReadTime >= BATTERY_READ_INTERVAL)
+            {
+                Double voltage = TrcRobot.getBatteryVoltage();
+                // A dead reading (e.g. 0 V) would blow up the division: keep the nominal voltage instead.
+                batteryVoltage = voltage != null && voltage > 1.0? voltage: DEF_NOMINAL_VOLTAGE;
+                batteryReadTime = currTime;
+            }
+
+            return batteryVoltage;
+        }
+    }   //getBatteryVoltage
+
+    /**
      * This method enables/disables stall detection.
      *
      * @param stallDetectionDelay specifies stall detection start delay in seconds, zero to disable stall detection.
@@ -555,7 +639,7 @@ public class TrcPidController
      * of the output of the PID controller. For example, the strafing PID controller on a mecanum drive base may
      * benefit from a lower acceleration to minimize wheel slippage.
      *
-     * @param rampRate specifies the ramp rate in percent power per second, null to disable.
+     * @param rampRate specifies the ramp rate in output units (power) per second, null to disable.
      */
     public void setRampRate(Double rampRate)
     {
@@ -582,21 +666,18 @@ public class TrcPidController
 
         synchronized (pidCtrlState)
         {
-            if (Math.abs(minOutput) == Math.abs(maxOutput))
-            {
-                outputLimit = maxOutput;
-            }
-
             this.minOutput = minOutput;
             this.maxOutput = maxOutput;
+            outputLimit = Math.max(Math.abs(minOutput), Math.abs(maxOutput));
         }
     }   //setOutputRange
 
     /**
-     * This method sets a range limit on the integral output.
+     * This method sets a range limit on the integral output. The limits are in power units (like the output range),
+     * even when the gains produce volts (voltage gain enabled).
      *
-     * @param minIntegral specifies the integral output lower limit.
-     * @param maxIntegral specifies the integral output higher limit.
+     * @param minIntegral specifies the integral output lower limit in power units.
+     * @param maxIntegral specifies the integral output higher limit in power units.
      */
     public void setIntegralRange(double minIntegral, double maxIntegral)
     {
@@ -629,70 +710,19 @@ public class TrcPidController
 
     /**
      * This method returns the last set output limit. It is sometimes useful to temporarily change the output
-     * range of the PID controller for an operation and restore it afterwards. This method allows the caller to
-     * save the last set output limit and restore it later on.
+     * range of the PID controller for an operation and restore it afterward. This method allows the caller to
+     * save the last set output limit and restore it later on. For an asymmetric output range, it is the larger of
+     * the two magnitudes.
      *
      * @return last set output limit.
      */
     public double getOutputLimit()
     {
-        return outputLimit;
+        synchronized (pidCtrlState)
+        {
+            return outputLimit;
+        }
     }   //getOutputLimit
-
-    /**
-     * This method saves the current output limit of the PID controller and sets it to the given new limit.
-     * This is useful if the caller wants to temporarily set a limit for an operation and restore it afterwards.
-     * Note: this is implemented with a stack so it is assuming the saving and restoring calls are nested in
-     * nature. If this is called in a multi-threading environment where saving and restoring can be interleaved
-     * by different threads, unexpected result may happen. It is recommended to avoid this type of scenario if
-     * possible.
-     *
-     * @param limit specifies the new output limit.
-     * @return return the previous output limit.
-     */
-    public double saveAndSetOutputLimit(double limit)
-    {
-        double prevLimit;
-
-        synchronized (pidCtrlState)
-        {
-            prevLimit = outputLimit;
-            outputLimitStack.push(outputLimit);
-            setOutputLimit(limit);
-        }
-
-        return prevLimit;
-    }   //saveAndSetOutputLimit
-
-    /**
-     * This method restores the last saved output limit and return its value. If there was no previous call to
-     * saveAndSetOutputLimit, the current output limit is returned and the limit is not changed.
-     *
-     * @return last saved output limit.
-     */
-    public double restoreOutputLimit()
-    {
-        double limit;
-
-        synchronized (pidCtrlState)
-        {
-            try
-            {
-                limit = outputLimitStack.pop();
-                setOutputLimit(limit);
-            }
-            catch (EmptyStackException e)
-            {
-                //
-                // There was no previous saveAndSetOutputLimit call, don't do anything and just return the current
-                // output limit.
-                //
-                limit = outputLimit;
-            }
-        }
-
-        return limit;
-    }   //restoreOutputLimit
 
     /**
      * This method returns the position set point value.
@@ -701,7 +731,10 @@ public class TrcPidController
      */
     public double getPositionSetpoint()
     {
-        return pidCtrlState.posSetpoint;
+        synchronized (pidCtrlState)
+        {
+            return pidCtrlState.posSetpoint;
+        }
     }   //getPositionSetpoint
 
     /**
@@ -711,7 +744,10 @@ public class TrcPidController
      */
     public double getVelocitySetpoint()
     {
-        return pidCtrlState.velSetpoint;
+        synchronized (pidCtrlState)
+        {
+            return pidCtrlState.velSetpoint;
+        }
     }   //getVelocitySetpoint
 
     /**
@@ -721,7 +757,10 @@ public class TrcPidController
      */
     public double getAccelerationSetpoint()
     {
-        return pidCtrlState.accelSetpoint;
+        synchronized (pidCtrlState)
+        {
+            return pidCtrlState.accelSetpoint;
+        }
     }   //getAccelerationSetpoint
 
     /**
@@ -773,7 +812,10 @@ public class TrcPidController
             pidCtrlState.velError = 0.0;
             pidCtrlState.totalPosError = 0.0;
             pidCtrlState.setPointSign = Math.signum(error);
-            pidCtrlState.timestamp = pidCtrlState.settlingStartTime = TrcTimer.getCurrentTime();
+            // No timestamp: the first calculate after a new target has no delta time, so it doesn't compute a
+            // derivative over the few milliseconds since this call (a spike) or integrate.
+            pidCtrlState.timestamp = null;
+            pidCtrlState.settlingStartTime = TrcTimer.getCurrentTime();
         }
     }   //setTarget
 
@@ -799,6 +841,19 @@ public class TrcPidController
             return pidCtrlState.posError;
         }
     }   //getError
+
+    /**
+     * This method returns the output of a previous output calculation.
+     *
+     * @return previous output.
+     */
+    public double getOutput()
+    {
+        synchronized (pidCtrlState)
+        {
+            return pidCtrlState.output;
+        }
+    }   //getOutput
 
     /**
      * This method returns the error rate.
@@ -877,7 +932,7 @@ public class TrcPidController
 
     /**
      * This method enables continuous input.
-     * <p>Rather then using the max and min input range as constraints, it considers them to be the same point and
+     * <p>Rather than using the max and min input range as constraints, it considers them to be the same point and
      * automatically calculates the shortest route to the setpoint (this is equivalent to TrcWarpSpace).
      *
      * @param inputMin specifies the minimum value of input range.
@@ -1126,6 +1181,10 @@ public class TrcPidController
             pidCtrlState.velError =
                 pidCtrlState.deltaTime > 0.0? (pidCtrlState.posError - prevPosError)/pidCtrlState.deltaTime: 0.0;
 
+            // Divisor that converts the sum of the terms to power: the battery voltage if the gains produce volts,
+            // 1.0 otherwise.
+            double outputScale = voltageGainEnabled? getBatteryVoltage(): 1.0;
+
             // Calculate integral error.
             // Only allow integration if error is within iZone. If enabled, also reset the integral when the error
             // changes sign (crossed the set point) to prevent wind-up overshoot.
@@ -1135,10 +1194,12 @@ public class TrcPidController
                 (pidCtrlState.pidCoeffs.iZone == 0.0 || absPosError <= pidCtrlState.pidCoeffs.iZone))
             {
                 // Make sure the total error doesn't get wound up too much exceeding the Integral range.
-                // This is essentially capping the I-term to within the range of minIntegral and maxIntegral.
+                // This is essentially capping the I-term to within the range of minIntegral and maxIntegral, which
+                // are in power units (hence the outputScale when the gains produce volts).
                 pidCtrlState.totalPosError = TrcUtil.clipRange(
                     pidCtrlState.totalPosError + pidCtrlState.posError * pidCtrlState.deltaTime,
-                    minIntegral / pidCtrlState.pidCoeffs.kI, maxIntegral / pidCtrlState.pidCoeffs.kI);
+                    minIntegral * outputScale / pidCtrlState.pidCoeffs.kI,
+                    maxIntegral * outputScale / pidCtrlState.pidCoeffs.kI);
             }
             else
             {
@@ -1158,19 +1219,20 @@ public class TrcPidController
             double output;
             if (pidCtrlState.lowBangBangPower != null)
             {
+                // Bang Bang powers are already in power units: no voltage gain conversion.
                 pidCtrlState.pTerm = pidCtrlState.iTerm = pidCtrlState.dTerm = pidCtrlState.fTerm = 0.0;
+                pidCtrlState.sTerm = pidCtrlState.vTerm = pidCtrlState.aTerm = 0.0;
                 output = TrcUtil.clipRange(
                     pidCtrlState.posError > 0.0? pidCtrlState.highBangBangPower: pidCtrlState.lowBangBangPower,
                     minOutput, maxOutput);
             }
-            else if (squidModeEnabled)
-            {
-                output = pidCtrlState.pidCoeffs.kP * Math.sqrt(absPosError) * Math.signum(pidCtrlState.posError);
-            }
             else
             {
-                // Calculate PIDF output.
-                pidCtrlState.pTerm = pidCtrlState.pidCoeffs.kP*pidCtrlState.posError;
+                // Calculate PIDF output. SQUID mode only changes the P term (square root of the error).
+                pidCtrlState.pTerm =
+                    squidModeEnabled?
+                        pidCtrlState.pidCoeffs.kP*Math.sqrt(absPosError)*Math.signum(pidCtrlState.posError):
+                        pidCtrlState.pidCoeffs.kP*pidCtrlState.posError;
                 pidCtrlState.iTerm = pidCtrlState.pidCoeffs.kI*pidCtrlState.totalPosError;
                 pidCtrlState.dTerm = pidCtrlState.pidCoeffs.kD*pidCtrlState.velError;
                 pidCtrlState.fTerm = pidCtrlState.pidCoeffs.kF*pidCtrlState.posSetpoint;
@@ -1184,7 +1246,13 @@ public class TrcPidController
                     pidCtrlState.aTerm = pidCtrlState.ffCoeffs.kA*pidCtrlState.accelSetpoint;
                     output += pidCtrlState.sTerm + pidCtrlState.vTerm + pidCtrlState.aTerm;
                 }
-                output = TrcUtil.clipRange(output, minOutput, maxOutput);
+                else
+                {
+                    pidCtrlState.sTerm = pidCtrlState.vTerm = pidCtrlState.aTerm = 0.0;
+                }
+
+                // Convert to power (no-op unless the gains produce volts), then clip to the output range.
+                output = TrcUtil.clipRange(output / outputScale, minOutput, maxOutput);
             }
 
             // Apply Ramp Rate limit if any.
@@ -1287,34 +1355,6 @@ public class TrcPidController
     }   //displayPidInfo
 
     /**
-     * This method returns the PID controller state info in an array of doubles.
-     *  [0] - pid info
-     *  [1] - pid target
-     *  [2] - pid error
-     *  [3] - pid output
-     *  [4] - min output
-     *  [5] - max output
-     *
-     * @return PID state info.
-     */
-    public double[] getPidStateInfo()
-    {
-        double[] pidInfo = new double[6];
-
-        synchronized (pidCtrlState)
-        {
-            pidInfo[0] = pidCtrlState.input;
-            pidInfo[1] = pidCtrlState.posSetpoint;
-            pidInfo[2] = pidCtrlState.posError;
-            pidInfo[3] = pidCtrlState.output;
-            pidInfo[4] = minOutput;
-            pidInfo[5] = maxOutput;
-        }
-
-        return pidInfo;
-    }   //getPidStateInfo
-
-    /**
      * This method prints the PID information to the tracer console. If no tracer is provided, it will attempt to
      * use the debug tracer in this module but if the debug tracer is not enabled, no output will be produced.
      *
@@ -1350,6 +1390,9 @@ public class TrcPidController
                         "/" + pidCtrlState.iTerm +
                         "/" + pidCtrlState.dTerm +
                         "/" + pidCtrlState.fTerm +
+                        ", FFTerms=" + pidCtrlState.sTerm +
+                        "/" + pidCtrlState.vTerm +
+                        "/" + pidCtrlState.aTerm +
                         ", Volt=" + battery.getVoltage() +
                         "(" + battery.getLowestVoltage() + ")");
                 }
@@ -1369,7 +1412,10 @@ public class TrcPidController
                         "), PIDFTerms=" + pidCtrlState.pTerm +
                         "/" + pidCtrlState.iTerm +
                         "/" + pidCtrlState.dTerm +
-                        "/" + pidCtrlState.fTerm);
+                        "/" + pidCtrlState.fTerm +
+                        ", FFTerms=" + pidCtrlState.sTerm +
+                        "/" + pidCtrlState.vTerm +
+                        "/" + pidCtrlState.aTerm);
                 }
             }
             else
@@ -1406,29 +1452,6 @@ public class TrcPidController
                 }
             }
         }
-    }   //printPidInfo
-
-    /**
-     * This method prints the PID information to the tracer console. If no tracer is provided, it will attempt to
-     * use the debug tracer in this module but if the debug tracer is not enabled, no output will be produced.
-     *
-     * @param tracer specifies the tracer object to print the PID info to.
-     * @param verbose specifies true to print verbose info, false to print summary info.
-     */
-    public void printPidInfo(TrcDbgTrace tracer, boolean verbose)
-    {
-        printPidInfo(tracer, verbose, null);
-    }   //printPidInfo
-
-    /**
-     * This method prints the PID information to the tracer console. If no tracer is provided, it will attempt to
-     * use the debug tracer in this module but if the debug tracer is not enabled, no output will be produced.
-     *
-     * @param tracer specifies the tracer object to print the PID info to.
-     */
-    public void printPidInfo(TrcDbgTrace tracer)
-    {
-        printPidInfo(tracer, false, null);
     }   //printPidInfo
 
     /**

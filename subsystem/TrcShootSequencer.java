@@ -971,7 +971,7 @@ public class TrcShootSequencer implements TrcShooter.ShootOperation
         {
             if (params.bangBangEnabled != null && params.bangBangEnabled.getAsBoolean())
             {
-                TrcPidController velPidCtrl = shooter.shootMotor1.getVelPidCtrl();
+                TrcPidController velPidCtrl = shooter.shootMotor1.getVelocityPidController();
                 if (velPidCtrl != null)
                 {
                     // Recover with bang-bang. The PID controller works in RPS.
@@ -1201,7 +1201,7 @@ public class TrcShootSequencer implements TrcShooter.ShootOperation
     private void finish(boolean canceled)
     {
         TrcEvent event = completionEvent;
-        TrcPidController velPidCtrl = shooter.shootMotor1.getVelPidCtrl();
+        TrcPidController velPidCtrl = shooter.shootMotor1.getVelocityPidController();
 
         sequencerTaskObj.unregisterTask();
         sm.stop();

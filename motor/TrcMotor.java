@@ -28,7 +28,6 @@ import java.util.function.DoubleSupplier;
 
 import trclib.controller.TrcPidController;
 import trclib.dataprocessor.TrcUtil;
-import trclib.driverio.TrcTone;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
 import trclib.robotcore.TrcExclusiveSubsystem;
@@ -71,6 +70,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         public boolean useSoftwarePid = true;
         public boolean enableSquid = false;
         public boolean enableIntegralReset = false;
+        public boolean voltageGainEnabled = false;
         public Double holdDeadband = null;
         public double pidTarget = 0.0;
 
@@ -235,6 +235,21 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         }   //setIntegralResetEnabled
 
         /**
+         * This method enables/disables voltage gain of software PID control: the PID and FeedForward gains scale the
+         * error into volts, and the sum is divided by the battery voltage to get power (see
+         * TrcPidController.setVoltageGainEnabled). Use it with gains in volts, e.g. characterized drive velocity
+         * feedforward gains. Not applicable to motor native PID control.
+         *
+         * @param enable specifies true if the gains are in volts, false if they are in power.
+         * @return this object for chaining.
+         */
+        public PidParams setVoltageGainEnabled(boolean enable)
+        {
+            this.voltageGainEnabled = enable;
+            return this;
+        }   //setVoltageGainEnabled
+
+        /**
          * This method sets the hold deadband. When holding target, once the motor is on target (within pidTolerance
          * for pidSettling), the motor output is turned off and the integral is cleared. It re-engages PID control
          * when the error grows beyond the deadband. This prevents the motor from hunting within mechanical backlash.
@@ -276,6 +291,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                    ",useSoftwarePid=" + useSoftwarePid +
                    ",enableSquid=" + enableSquid +
                    ",enableIntegralReset=" + enableIntegralReset +
+                   ",voltageGainEnabled=" + voltageGainEnabled +
                    ",holdDeadband=" + holdDeadband +
                    ",pidTarget=" + pidTarget + ")";
         }   //toString
@@ -547,10 +563,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     //
     // Global objects.
     //
-    private static final double DEF_BEEP_LOW_FREQUENCY = 440.0;     //in Hz
-    private static final double DEF_BEEP_HIGH_FREQUENCY = 880.0;    //in Hz
-    private static final double DEF_BEEP_DURATION = 0.2;            //in seconds
-
     private static final ArrayList<TrcMotor> odometryMotors = new ArrayList<>();
     private static TrcTaskMgr.TaskObject odometryTaskObj;
     protected static TrcElapsedTimer motorGetPositionElapsedTimer;
@@ -572,7 +584,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     private TrcPerformanceTimer pidCtrlTaskPerformanceTimer = null;
     private boolean odometryEnabled = false;
     private TrcEvent releaseOwnershipEvent = null;
-    private Double maxMotorVel = null;
     // Configurations for software simulation of motor controller features.
     private boolean softwarePidEnabled = false;
     private Double batteryNominalVoltage = null;
@@ -597,6 +608,9 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     private Double controllerCurrent;
     // Software PID controllers.
     private TrcPidController velPidCtrl = null;
+    // Previous software velocity PID target, to compute the target acceleration for the feedforward.
+    private Double prevVelTarget = null;
+    private double prevVelTargetTime = 0.0;
     private PidParams velPidParams = null;
     private PowerCompensation velPowerComp = null;
     private TrcPidController posPidCtrl = null;
@@ -610,11 +624,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     private boolean tracePidInfo = false;
     private boolean verbosePidInfo = false;
     private TrcRobotBattery battery = null;
-    // Beep device.
-    private TrcTone beepDevice = null;
-    private double beepLowFrequency = DEF_BEEP_LOW_FREQUENCY;
-    private double beepHighFrequency = DEF_BEEP_HIGH_FREQUENCY;
-    private double beepDuration = DEF_BEEP_DURATION;
     // Reset position on digital trigger support.
     private TrcTriggerDigitalInput digitalTrigger;
     private TrcEvent.Callback triggerCallback;
@@ -754,33 +763,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         this.verbosePidInfo = verbosePidInfo;
         this.battery = battery;
     }   //setTraceLevel
-
-    /**
-     * This method sets the beep device and the beep tones so that it can play beeps when motor stalled.
-     *
-     * @param beepDevice specifies the beep device object.
-     * @param beepLowFrequency specifies the low frequency beep.
-     * @param beepHighFrequency specifies the high frequency beep.
-     * @param beepDuration specifies the beep duration.
-     */
-    public void setBeep(TrcTone beepDevice, double beepLowFrequency, double beepHighFrequency, double beepDuration)
-    {
-        this.beepDevice = beepDevice;
-        this.beepLowFrequency = beepLowFrequency;
-        this.beepHighFrequency = beepHighFrequency;
-        this.beepDuration = beepDuration;
-    }   //setBeep
-
-    /**
-     * This method sets the beep device so that it can play beeps at default frequencies and duration when motor
-     * stalled.
-     *
-     * @param beepDevice specifies the beep device object.
-     */
-    public void setBeep(TrcTone beepDevice)
-    {
-        setBeep(beepDevice, DEF_BEEP_LOW_FREQUENCY, DEF_BEEP_HIGH_FREQUENCY, DEF_BEEP_DURATION);
-    }   //setBeep
 
     /**
      * This method converts position sensor units to scaled units.
@@ -1925,9 +1907,16 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     {
         if (velPidCtrl != null)
         {
-            velPidCtrl.reset();
-            velPidCtrl.setTarget(velocity);
-            velPidCtrl.startStallDetection();
+            if (taskParams.currControlMode != ControlMode.Velocity)
+            {
+                // Entering velocity control: start from a clean state. While already in velocity control (e.g. a
+                // new target every loop from the drive base), don't reset: pidCtrlTask picks up the new target and
+                // keeps the integral and output history.
+                velPidCtrl.reset();
+                velPidCtrl.setTarget(velocity);
+                velPidCtrl.startStallDetection();
+                prevVelTarget = null;
+            }
             setMotorControlMode(ControlMode.Velocity, true);
         }
         else
@@ -2077,21 +2066,10 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                 switch (params.setToControlMode)
                 {
                     case Power:
-                        if (maxMotorVel == null)
-                        {
-                            setControllerMotorPower(params.motorValue, true, true);
-                            break;
-                        }
-                        //
-                        // Intentionally fall to next.
-                        //
+                        setControllerMotorPower(params.motorValue, true, true);
+                        break;
+
                     case Velocity:
-                        if (params.setToControlMode == ControlMode.Power)
-                        {
-                            // We are doing percentage velocity control.
-                            params.setToControlMode = ControlMode.Velocity;
-                            params.motorValue *= maxMotorVel;
-                        }
                         closeLoopControlTarget = params.motorValue;
                         if (softwarePidEnabled)
                         {
@@ -2219,51 +2197,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             taskParams.timeout = timeout != 0.0? timeout + TrcTimer.getCurrentTime(): 0.0;
         }
     }   //setTaskParams
-
-    /**
-     * This method enables velocity control on the motor. When enabled, instead of sending percentage power to the
-     * motor, we will send percentage of max motor velocity to the motor.
-     *
-     * @param maxMotorVel specifies the maximum velocity of the motor in scaled unit/sec if enabled.
-     * @param velPidCoeffs specifies the velocity control PID coefficients.
-     * @param velPidTolerance specifies the PID tolerance.
-     * @param velPidSettling specifies PID settling time in seconds.
-     * @param softwarePid specifies true to use software PID, false to use motor native PID.
-     */
-    public void enablePercentageVelocityControl(
-        double maxMotorVel, TrcPidController.PidCoefficients velPidCoeffs, double velPidTolerance,
-        double velPidSettling, boolean softwarePid)
-    {
-        this.maxMotorVel = maxMotorVel;
-        setVelocityPidParameters(
-            new PidParams()
-                .setPidCoefficients(velPidCoeffs)
-                .setPidControlParams(velPidTolerance, velPidSettling, softwarePid),
-            null);
-    }   //enablePercentageVelocityControl
-
-    /**
-     * This method enables velocity control on the motor. When enabled, instead of sending percentage power to the
-     * motor, we will send percentage of max motor velocity to the motor.
-     *
-     * @param maxMotorVel specifies the maximum velocity of the motor in scaled unit/sec if enabled.
-     * @param velPidCoeffs specifies the velocity control PID coefficients.
-     * @param velPidTolerance specifies the PID tolerance.
-     * @param softwarePid specifies true to use software PID, false to use motor native PID.
-     */
-    public void enablePercentageVelocityControl(
-        double maxMotorVel, TrcPidController.PidCoefficients velPidCoeffs, double velPidTolerance, boolean softwarePid)
-    {
-        enablePercentageVelocityControl(maxMotorVel, velPidCoeffs, velPidTolerance, 0.0, softwarePid);
-    }   //enablePercentageVelocityControl
-
-    /**
-     * This method disables velocity control on the motor. When disabled, it sends percentage power to the motor.
-     */
-    public void disablePercentageVelocityControl()
-    {
-        this.maxMotorVel = null;
-    }   //disablePercentageVelocityControl
 
     /**
      * This method sets the motor value. The value can be power, velocity or current. If the motor is not in the
@@ -2947,15 +2880,18 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             if (velPidCtrl != null)
             {
                 velPidCtrl.setPidCoefficients(pidParams.pidCoeffs);
+                velPidCtrl.setFFCoefficients(pidParams.ffCoeffs);
             }
             else
             {
                 velPidCtrl = new TrcPidController(
-                    instanceName + ".velPidCtrl", pidParams.pidCoeffs, pidInput != null? pidInput: this::getVelocity);
+                    instanceName + ".velPidCtrl", pidParams.pidCoeffs, pidParams.ffCoeffs,
+                    pidInput != null? pidInput: this::getVelocity);
                 // Set to absolute setpoint because velocity PID control is generally absolute.
                 velPidCtrl.setAbsoluteSetPoint(true);
             }
             velPidCtrl.setSquidModeEnabled(pidParams.enableSquid);
+            velPidCtrl.setVoltageGainEnabled(pidParams.voltageGainEnabled);
         }
         else
         {
@@ -3038,16 +2974,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     }   //getVelocityFFCoefficients
 
     /**
-     * This method returns the software velocity PID controller.
-     *
-     * @return velocity PID controller, null if software PID control is not used.
-     */
-    public TrcPidController getVelPidCtrl()
-    {
-        return velPidCtrl;
-    }   //getVelPidCtrl
-
-    /**
      * This method checks if velocity PID control has reached target.
      *
      * @return true if velocity has reached target, false otherwise.
@@ -3128,6 +3054,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             if (posPidCtrl != null)
             {
                 posPidCtrl.setPidCoefficients(pidParams.pidCoeffs);
+                posPidCtrl.setFFCoefficients(pidParams.ffCoeffs);
             }
             else
             {
@@ -3139,6 +3066,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             }
             posPidCtrl.setSquidModeEnabled(pidParams.enableSquid);
             posPidCtrl.setResetIntegralOnSignChange(pidParams.enableIntegralReset);
+            posPidCtrl.setVoltageGainEnabled(pidParams.voltageGainEnabled);
         }
         else
         {
@@ -3219,16 +3147,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
 
         return ffCoeffs;
     }   //getPositionFFCoefficients
-
-    /**
-     * This method returns the software position PID controller.
-     *
-     * @return position PID controller, null if software PID control is not used.
-     */
-    public TrcPidController getPosPidCtrl()
-    {
-        return posPidCtrl;
-    }   //getPosPidCtrl
 
     /**
      * This method checks if position PID control has reached target.
@@ -3324,6 +3242,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                 currentPidCtrl.setAbsoluteSetPoint(true);
             }
             currentPidCtrl.setSquidModeEnabled(pidParams.enableSquid);
+            currentPidCtrl.setVoltageGainEnabled(pidParams.voltageGainEnabled);
         }
         else
         {
@@ -3404,16 +3323,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
 
         return ffCoeffs;
     }   //getCurrentFFCoefficients
-
-    /**
-     * This method returns the software current PID controller.
-     *
-     * @return current PID controller, null if software PID control is not used.
-     */
-    public TrcPidController getCurrentPidCtrl()
-    {
-        return currentPidCtrl;
-    }   //getCurrentPidCtrl
 
     /**
      * This method checks if current PID control has reached target.
@@ -3516,10 +3425,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             {
                 // We have detected a stalled condition for at least stallTimeout.
                 stalled = true;
-                if (beepDevice != null)
-                {
-                    beepDevice.playTone(beepHighFrequency, beepDuration);
-                }
                 tracer.traceInfo(instanceName, "Stall detection triggered.");
             }
         }
@@ -3549,10 +3454,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                     taskParams.prevPos = getPosition();
                     taskParams.prevTime = currTime;
                     taskParams.stalled = false;
-                    if (beepDevice != null)
-                    {
-                        beepDevice.playTone(beepLowFrequency, beepDuration);
-                    }
                     tracer.traceInfo(instanceName, "Resetting stall.");
                 }
             }
@@ -3598,10 +3499,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             // the setPower or setMotorPower because they do not handle zero calibration mode.
             if (taskParams.stalled)
             {
-                if (beepDevice != null)
-                {
-                    beepDevice.playTone(beepLowFrequency, beepDuration);
-                }
                 tracer.traceWarn(instanceName, "Stalled, lower limit switch may not exist or might have failed!");
             }
             else if (timedout)
@@ -3706,9 +3603,26 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                         {
                             // We are either holding target or we are not yet onTarget or stalled or timed out,
                             // keep applying PID calculated power.
-                            profiledVelocity = calculateTargetVel(getPosition());
-                            double pidPower = taskParams.softwarePidCtrl.calculate(
-                                null, null, profiledVelocity, null);
+                            double pidPower;
+                            if (taskParams.softwarePidCtrl == velPidCtrl)
+                            {
+                                // Velocity control: the target velocity is the set point and the feedforward
+                                // velocity, its rate of change is the feedforward acceleration.
+                                double velTarget = taskParams.motorValue;
+                                double currTime = TrcTimer.getCurrentTime();
+                                double accelTarget =
+                                    prevVelTarget != null && currTime > prevVelTargetTime?
+                                        (velTarget - prevVelTarget)/(currTime - prevVelTargetTime): 0.0;
+                                prevVelTarget = velTarget;
+                                prevVelTargetTime = currTime;
+                                pidPower = velPidCtrl.calculate(null, velTarget, velTarget, accelTarget);
+                            }
+                            else
+                            {
+                                // Position profile velocity (null without a motion profile).
+                                profiledVelocity = calculateTargetVel(getPosition());
+                                pidPower = taskParams.softwarePidCtrl.calculate(null, null, profiledVelocity, null);
+                            }
                             if (taskParams.holdTarget && taskParams.softwarePidCtrl == posPidCtrl &&
                                 posPidParams.holdDeadband != null)
                             {
@@ -4605,35 +4519,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                     motor.odometry.prevPos = motor.odometry.currPos;
                     motor.odometry.currTimestamp = TrcTimer.getCurrentTime();
                     motor.odometry.currPos = motor.getControllerPosition(true);
-//                    //
-//                    // Detect spurious encoder reading.
-//                    //
-//                    double low = Math.abs(motor.odometry.prevPos);
-//                    double high = Math.abs(motor.odometry.currPos);
-//
-//                    if (low > high)
-//                    {
-//                        double temp = high;
-//                        high = low;
-//                        low = temp;
-//                    }
-//                    // To be spurious, motor must jump 10000+ units, and change by 8+ orders of magnitude
-//                    // log10(high)-log10(low) gives change in order of magnitude
-//                    // use log rules, equal to log10(high/low) >= 8
-//                    // change of base, log2(high/low)/log2(10) >= 8
-//                    // log2(high/low) >= 26.6ish
-//                    // Math.getExponent() is equal to floor(log2())
-//                    if (high - low > 10000)
-//                    {
-//                        low = Math.max(low, 1);
-//                        if (Math.getExponent(high / low) >= 27)
-//                        {
-//                            TrcDbgTrace.globalTraceWarn(
-//                                motor.instanceName, "WARNING-Spurious encoder detected! odometry=" + motor.odometry);
-//                            // Throw away spurious data and use previous data instead.
-//                            motor.odometry.currPos = motor.odometry.prevPos;
-//                        }
-//                    }
 
                     try
                     {
@@ -4758,43 +4643,5 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             tracer.traceInfo(instanceName, pidCtrlTaskPerformanceTimer.toString());
         }
     }   //printPidControlTaskPerformance
-
-//    /**
-//     * Transforms the desired percentage of motor stall torque to the motor duty cycle (aka power)
-//     * that would give us that amount of torque at the current motor speed.
-//     *
-//     * @param desiredStallTorquePercentage specifies the desired percentage of motor torque to receive in percent
-//     *        of motor stall torque.
-//     * @return power percentage to apply to the motor to generate the desired torque (to the best ability of the
-//     *         motor).
-//     */
-//    private double transformTorqueToMotorPower(double desiredStallTorquePercentage)
-//    {
-//        double power;
-//        //
-//        // Leverage motor curve information to linearize torque output across varying RPM
-//        // as best we can. We know that max torque is available at 0 RPM and zero torque is
-//        // available at max RPM. Use that relationship to proportionately boost voltage output
-//        // as motor speed increases.
-//        //
-//        final double currSpeedSensorUnitPerSec = Math.abs(getVelocity());
-//        final double currNormalizedSpeed = currSpeedSensorUnitPerSec / maxMotorVelocity;
-//
-//        // Max torque percentage declines proportionally to motor speed.
-//        final double percentMaxTorqueAvailable = 1 - currNormalizedSpeed;
-//
-//        if (percentMaxTorqueAvailable > 0)
-//        {
-//            power = desiredStallTorquePercentage / percentMaxTorqueAvailable;
-//        }
-//        else
-//        {
-//            // When we exceed max motor speed (and the correction factor is undefined), apply 100% voltage.
-//            power = Math.signum(desiredStallTorquePercentage);
-//        }
-//        tracer.traceDebug(instanceName, "torque=%s, power=%f", power);
-//
-//        return power;
-//    }   //transformTorqueToMotorPower
 
 }   //class TrcMotor

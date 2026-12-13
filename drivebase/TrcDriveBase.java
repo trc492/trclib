@@ -1443,15 +1443,15 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //getNumMotors
 
     /**
-     * This method sets drive motor native velocity control parameters.
+     * This method sets drive motor velocity control parameters.
      *
      * @param velPidCoeffs specifies drive motor velocity control PID coefficients.
-     * @param velFFCoeffs speecifies drive motor velocity control FF Coefficients.
-     * @param posScale specifies drive motor encoder position scale.
+     * @param velFFCoeffs specifies drive motor velocity control FF Coefficients.
+     * @param posScale specifies drive motor encoder position scale, null to leave the motor scale unchanged.
      * @param softwarePid specifies true to use software PID control, false to use native motor PID.
      */
     public void setDriveMotorVelocityControl(
-        TrcPidController.PidCoefficients velPidCoeffs, TrcPidController.FFCoefficients velFFCoeffs, double posScale,
+        TrcPidController.PidCoefficients velPidCoeffs, TrcPidController.FFCoefficients velFFCoeffs, Double posScale,
         boolean softwarePid)
     {
         for (TrcMotor motor: motors)
@@ -1461,43 +1461,12 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
                                .setFFCoefficients(velFFCoeffs)
                                .setPidControlParams(softwarePid),
                 null);
-            motor.setPositionSensorScaleAndOffset(posScale, 0.0);
+            if (posScale != null)
+            {
+                motor.setPositionSensorScaleAndOffset(posScale, 0.0);
+            }
         }
-    }   //enableDriveMotorVelocityControl
-
-    /**
-     * This method enables velocity control on the drive motors. When enabled, instead of sending percentage power to
-     * the motors, we will send percentage of max motor velocity to the motors.
-     *
-     * @param maxMotorVel specifies the maximum velocity of the motor in scaled unit/sec if enabled.
-     *        Generally, drive motors are not scaled, so the unit is really motor native unit. In FRC, this would be
-     *        rotation/sec. In FTC, this would be encoder counts/sec.
-     * @param velPidCoeffs specifies the velocity control PID coefficients.
-     * @param velPidTolerance specifies the PID tolerance.
-     * @param softwarePid specifies true to use software PID, false to use motor native PID.
-     */
-    @Deprecated
-    public void enableMotorVelocityControl(
-        double maxMotorVel, TrcPidController.PidCoefficients velPidCoeffs, double velPidTolerance, boolean softwarePid)
-    {
-        for (TrcMotor motor : motors)
-        {
-            motor.enablePercentageVelocityControl(maxMotorVel, velPidCoeffs, velPidTolerance, softwarePid);
-        }
-    }   //enableMotorVelocityControl
-
-    /**
-     * This method disables velocity control on the drive motors. When disabled, we will send percentage power to the
-     * motors.
-     */
-    @Deprecated
-    public void disableMotorVelocityControl()
-    {
-        for (TrcMotor motor : motors)
-        {
-            motor.disablePercentageVelocityControl();
-        }
-    }   //disableMotorVelocityControl
+    }   //setDriveMotorVelocityControl
 
     /**
      * This method inverts direction of a given motor in the drive train.
