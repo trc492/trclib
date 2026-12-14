@@ -261,6 +261,17 @@ public class TrcSwerveModule
     }   //getSteerAngle
 
     /**
+     * This method returns the drive wheel direction chosen by the last steering angle optimization: 1.0 if the wheel
+     * drives forward, -1.0 if the module was turned the other way and the wheel must drive in reverse.
+     *
+     * @return wheel direction, 1.0 or -1.0.
+     */
+    public double getWheelDirection()
+    {
+        return optimizedWheelDir;
+    }   //getWheelDirection
+
+    /**
      * This method sets the percentage motor power.
      *
      * @param power specifies the percentage power (range -1.0 to 1.0) to be set.

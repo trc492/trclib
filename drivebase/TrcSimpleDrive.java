@@ -233,42 +233,42 @@ public class TrcSimpleDrive extends TrcDriveBase
             if (motor != null)
             {
                 wheelPower = leftPower;
-                motor.setPower(wheelPower);
+                setWheelPower(motor, wheelPower);
             }
 
             motor = motors[MotorIndex.FrontRight.value];
             if (motor != null)
             {
                 wheelPower = rightPower;
-                motor.setPower(wheelPower);
+                setWheelPower(motor, wheelPower);
             }
 
             motor = motors[MotorIndex.BackLeft.value];
             if (motor != null)
             {
                 wheelPower = leftPower;
-                motor.setPower(wheelPower);
+                setWheelPower(motor, wheelPower);
             }
 
             motor = motors[MotorIndex.BackRight.value];
             if (motor != null)
             {
                 wheelPower = rightPower;
-                motor.setPower(wheelPower);
+                setWheelPower(motor, wheelPower);
             }
 
             motor = motors[MotorIndex.CenterLeft.value];
             if (motor != null)
             {
                 wheelPower = leftPower;
-                motor.setPower(wheelPower);
+                setWheelPower(motor, wheelPower);
             }
 
             motor = motors[MotorIndex.CenterRight.value];
             if (motor != null)
             {
                 wheelPower = rightPower;
-                motor.setPower(wheelPower);
+                setWheelPower(motor, wheelPower);
             }
             setDriveTime(owner, driveTime, event);
         }

@@ -77,17 +77,153 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //enum MotorIndex
 
     /**
+     * This class contains the drive wheel velocity control parameters. maxWheelVelocity is the wheel speed (in scaled
+     * units per second, e.g. inches per second) at wheel power 1.0. It should be a speed that the weakest battery the
+     * team drives with can still reach under load, so that full power never saturates the wheels. The gains are
+     * normally characterized in volts (voltage gain enabled).
+     */
+    public static class DriveVelocityParams
+    {
+        public static final double DEF_ENCODER_FAULT_TIMEOUT = 0.25;            //in seconds
+        public static final double DEF_ENCODER_FAULT_POWER = 0.95;
+        public static final double DEF_ENCODER_FAULT_VELOCITY_RATIO = 0.02;
+        public static final double DEF_ENCODER_FAULT_MOVING_RATIO = 0.25;
+
+        public double maxWheelVelocity;
+        public Double wheelPosScale = null;
+        public TrcPidController.PidCoefficients pidCoeffs = new TrcPidController.PidCoefficients(0.0, 0.0, 0.0);
+        public TrcPidController.FFCoefficients ffCoeffs = null;
+        public boolean voltageGainEnabled = true;
+        public boolean softwarePidEnabled = true;
+        public double encoderFaultTimeout = DEF_ENCODER_FAULT_TIMEOUT;
+        public double encoderFaultPower = DEF_ENCODER_FAULT_POWER;
+        public double encoderFaultVelocity;
+        public double encoderFaultMovingVelocity;
+
+        /**
+         * Constructor: Creates an instance of the object.
+         *
+         * @param maxWheelVelocity specifies the wheel velocity at wheel power 1.0 in scaled units per second.
+         */
+        public DriveVelocityParams(double maxWheelVelocity)
+        {
+            if (maxWheelVelocity <= 0.0)
+            {
+                throw new IllegalArgumentException("maxWheelVelocity must be positive.");
+            }
+
+            this.maxWheelVelocity = maxWheelVelocity;
+            this.encoderFaultVelocity = maxWheelVelocity*DEF_ENCODER_FAULT_VELOCITY_RATIO;
+            this.encoderFaultMovingVelocity = maxWheelVelocity*DEF_ENCODER_FAULT_MOVING_RATIO;
+        }   //DriveVelocityParams
+
+        /**
+         * This method returns the parameter values in string form.
+         *
+         * @return parameter values in string form.
+         */
+        @Override
+        public String toString()
+        {
+            return "maxWheelVel=" + maxWheelVelocity +
+                   ",wheelPosScale=" + wheelPosScale +
+                   ",pidCoeffs=" + pidCoeffs +
+                   ",ffCoeffs=" + ffCoeffs +
+                   ",voltageGain=" + voltageGainEnabled +
+                   ",softwarePid=" + softwarePidEnabled +
+                   ",encFault=(" + encoderFaultTimeout + "s," + encoderFaultPower + "," + encoderFaultVelocity +
+                   "," + encoderFaultMovingVelocity + ")";
+        }   //toString
+
+        /**
+         * This method sets the drive wheel position scale. It is set on the drive motors so that wheel velocities
+         * are in scaled units (e.g. inches per second). Not needed if the drive motors are already scaled.
+         *
+         * @param wheelPosScale specifies the wheel travel per encoder count (e.g. inches per count).
+         * @return this object for chaining.
+         */
+        public DriveVelocityParams setWheelPosScale(double wheelPosScale)
+        {
+            this.wheelPosScale = wheelPosScale;
+            return this;
+        }   //setWheelPosScale
+
+        /**
+         * This method sets the wheel velocity PID coefficients (normally kP only).
+         *
+         * @param pidCoeffs specifies the PID coefficients.
+         * @return this object for chaining.
+         */
+        public DriveVelocityParams setPidCoefficients(TrcPidController.PidCoefficients pidCoeffs)
+        {
+            this.pidCoeffs = pidCoeffs;
+            return this;
+        }   //setPidCoefficients
+
+        /**
+         * This method sets the wheel velocity feedforward coefficients (kS, kV, kA).
+         *
+         * @param ffCoeffs specifies the feedforward coefficients.
+         * @return this object for chaining.
+         */
+        public DriveVelocityParams setFFCoefficients(TrcPidController.FFCoefficients ffCoeffs)
+        {
+            this.ffCoeffs = ffCoeffs;
+            return this;
+        }   //setFFCoefficients
+
+        /**
+         * This method sets whether the gains are in volts (characterized gains) or in power (hand-tuned gains).
+         *
+         * @param enabled specifies true if the gains are in volts, false if they are in power.
+         * @return this object for chaining.
+         */
+        public DriveVelocityParams setVoltageGainEnabled(boolean enabled)
+        {
+            this.voltageGainEnabled = enabled;
+            return this;
+        }   //setVoltageGainEnabled
+
+        /**
+         * This method sets whether the wheel velocity PID runs in software or in the motor controller.
+         *
+         * @param enabled specifies true to use software PID control, false to use motor native PID control.
+         * @return this object for chaining.
+         */
+        public DriveVelocityParams setSoftwarePidEnabled(boolean enabled)
+        {
+            this.softwarePidEnabled = enabled;
+            return this;
+        }   //setSoftwarePidEnabled
+
+        /**
+         * This method sets the encoder fault detection thresholds. A wheel encoder is considered dead when the
+         * wheel's power stays at or above faultPower while its velocity stays below faultVelocity and another wheel
+         * moves at movingVelocity or faster, for faultTimeout. Then the drive base falls back to power control.
+         *
+         * @param faultTimeout specifies the time in seconds the condition must last.
+         * @param faultPower specifies the minimum wheel power magnitude.
+         * @param faultVelocity specifies the velocity magnitude below which the wheel is considered not moving.
+         * @param movingVelocity specifies the velocity magnitude at which another wheel is considered moving.
+         * @return this object for chaining.
+         */
+        public DriveVelocityParams setEncoderFaultDetection(
+            double faultTimeout, double faultPower, double faultVelocity, double movingVelocity)
+        {
+            this.encoderFaultTimeout = faultTimeout;
+            this.encoderFaultPower = faultPower;
+            this.encoderFaultVelocity = faultVelocity;
+            this.encoderFaultMovingVelocity = movingVelocity;
+            return this;
+        }   //setEncoderFaultDetection
+    }   //class DriveVelocityParams
+
+    /**
      * This class contains tunable parameters of the DriveBase.
      */
     public static class BaseParams
     {
-        public boolean driveMotorVelControlEnabled = false;
-        public double driveMotorMaxVelocity = 0.0;
-        public Double driveMotorPosScale = null;
-        public TrcPidController.PidCoefficients driveMotorVelPidCoeffs = null;
-        public TrcPidController.FFCoefficients driveMotorVelFFCoeffs = null;
-        public double driveMotorVelPidTolerance = 0.0;
-        public boolean driveMotorSoftwarePid = false;
+        public DriveVelocityParams driveVelocityParams = null;
 
         public double drivePidTolerance = 0.0;
         public double turnPidTolerance = 0.0;
@@ -105,46 +241,17 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         public Double profiledMaxDriveDeceleration = null;
 
         /**
-         * This method sets parameters for drive motor velocity control.
+         * This method sets the drive wheel velocity control parameters. With them, the drive base commands each wheel
+         * a velocity (wheel power times maxWheelVelocity) instead of a power.
          *
-         * @param velPidCoeffs specifies the velocity control PID Coefficients.
-         * @param velFFCoeffs speecifies the velocity control FF Coefficients.
-         * @param posScale specifies the motor encoder position scale, null if not provided.
-         * @param useSoftwarePid specifies true to use software PID control, false to use motor native PID control.
-         * @param maxVelocity specifies the max motor velocity.
-         * @param pidTolerance specifies the velocity PID tolerance.
+         * @param params specifies the drive wheel velocity control parameters.
          * @return this object for chaining.
          */
-        public BaseParams setDriveMotorVelocityControl(
-            TrcPidController.PidCoefficients velPidCoeffs, TrcPidController.FFCoefficients velFFCoeffs,
-            Double posScale, boolean useSoftwarePid, double maxVelocity, double pidTolerance)
+        public BaseParams setDriveVelocityControl(DriveVelocityParams params)
         {
-            this.driveMotorVelControlEnabled = true;
-            this.driveMotorVelPidCoeffs = velPidCoeffs;
-            this.driveMotorVelFFCoeffs = velFFCoeffs;
-            this.driveMotorPosScale = posScale;
-            this.driveMotorSoftwarePid = useSoftwarePid;
-            this.driveMotorMaxVelocity = maxVelocity;
-            this.driveMotorVelPidTolerance = pidTolerance;
+            this.driveVelocityParams = params;
             return this;
-        }   //setDriveMotorVelocityControl
-
-        /**
-         * This method sets parameters for drive motor velocity control.
-         *
-         * @param velPidCoeffs specifies the velocity control PID Coefficients.
-         * @param velFFCoeffs speecifies the velocity control FF Coefficients.
-         * @param posScale specifies the motor encoder position scale, null if not provided.
-         * @param useSoftwarePid specifies true to use software PID control, false to use motor native PID control.
-         * @return this object for chaining.
-         */
-        public BaseParams setDriveMotorVelocityControl(
-            TrcPidController.PidCoefficients velPidCoeffs, TrcPidController.FFCoefficients velFFCoeffs,
-            double posScale, boolean useSoftwarePid)
-        {
-            setDriveMotorVelocityControl(velPidCoeffs, velFFCoeffs, posScale, useSoftwarePid, 0.0, 0.0);
-            return this;
-        }   //setDriveMotorVelocityControl
+        }   //setDriveVelocityControl
 
         /**
          * This method sets drive and turn tolerances of the drive base.
@@ -439,6 +546,11 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     private TrcDriveBaseOdometry absoluteOdometry = null;
     private TrcWrapValueConverter absOdoHeadingWrapConverter = null;
     private double sensitivity = DEF_SENSITIVITY;
+    // Drive wheel velocity control.
+    private final Object velocityControlLock = new Object();
+    private DriveVelocityParams velocityParams = null;
+    private boolean velocityControlEnabled = false;
+    private Double[] encoderFaultStartTimes = null;
 
     // GyroAssist driving.
     private TrcPidController gyroAssistPidCtrl = null;
@@ -621,17 +733,17 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
 
         switch (driveOrientation)
         {
-            default:
-            case Robot:
-                angle = null;
+            case Field:
+                angle = getHeading() - fieldForwardHeading;
                 break;
 
             case Inverted:
                 angle = 180.0;
                 break;
 
-            case Field:
-                angle = getHeading() - fieldForwardHeading;
+            case Robot:
+            default:
+                angle = null;
                 break;
         }
 
@@ -1414,30 +1526,177 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //getNumMotors
 
     /**
-     * This method sets drive motor velocity control parameters.
+     * This method sets up drive wheel velocity control: every drive motor gets the velocity PID parameters (and the
+     * wheel position scale if given), and velocity control is enabled. From then on, the drive methods command each
+     * wheel a velocity of wheel power times maxWheelVelocity instead of a power.
      *
-     * @param velPidCoeffs specifies drive motor velocity control PID coefficients.
-     * @param velFFCoeffs specifies drive motor velocity control FF Coefficients.
-     * @param posScale specifies drive motor encoder position scale, null to leave the motor scale unchanged.
-     * @param softwarePid specifies true to use software PID control, false to use native motor PID.
+     * @param params specifies the drive wheel velocity control parameters.
      */
-    public void setDriveMotorVelocityControl(
-        TrcPidController.PidCoefficients velPidCoeffs, TrcPidController.FFCoefficients velFFCoeffs, Double posScale,
-        boolean softwarePid)
+    public void setDriveVelocityControl(DriveVelocityParams params)
     {
         for (TrcMotor motor: motors)
         {
             motor.setVelocityPidParameters(
-                new PidParams().setPidCoefficients(velPidCoeffs)
-                               .setFFCoefficients(velFFCoeffs)
-                               .setPidControlParams(softwarePid),
+                new PidParams().setPidCoefficients(params.pidCoeffs)
+                               .setFFCoefficients(params.ffCoeffs)
+                               .setVoltageGainEnabled(params.voltageGainEnabled)
+                               .setPidControlParams(params.softwarePidEnabled),
                 null);
-            if (posScale != null)
+            if (params.wheelPosScale != null)
             {
-                motor.setPositionSensorScaleAndOffset(posScale, 0.0);
+                motor.setPositionSensorScaleAndOffset(params.wheelPosScale, 0.0);
             }
         }
-    }   //setDriveMotorVelocityControl
+
+        synchronized (velocityControlLock)
+        {
+            velocityParams = params;
+            encoderFaultStartTimes = new Double[motors.length];
+            velocityControlEnabled = true;
+        }
+        tracer.traceInfo(moduleName, "Drive velocity control: " + params);
+    }   //setDriveVelocityControl
+
+    /**
+     * This method returns the drive wheel velocity control parameters.
+     *
+     * @return drive wheel velocity control parameters, null if not set up.
+     */
+    public DriveVelocityParams getDriveVelocityParams()
+    {
+        synchronized (velocityControlLock)
+        {
+            return velocityParams;
+        }
+    }   //getDriveVelocityParams
+
+    /**
+     * This method enables or disables drive wheel velocity control. When disabled, the drive methods command wheel
+     * power. Velocity control must have been set up with setDriveVelocityControl before it can be enabled.
+     *
+     * @param enabled specifies true to enable velocity control, false to drive by power.
+     */
+    public void setDriveVelocityControlEnabled(boolean enabled)
+    {
+        synchronized (velocityControlLock)
+        {
+            if (enabled && velocityParams == null)
+            {
+                throw new IllegalStateException("Drive velocity control is not set up.");
+            }
+
+            velocityControlEnabled = enabled;
+            if (encoderFaultStartTimes != null)
+            {
+                Arrays.fill(encoderFaultStartTimes, null);
+            }
+        }
+    }   //setDriveVelocityControlEnabled
+
+    /**
+     * This method checks if drive wheel velocity control is enabled.
+     *
+     * @return true if velocity control is enabled, false if the drive base drives by power.
+     */
+    public boolean isDriveVelocityControlEnabled()
+    {
+        synchronized (velocityControlLock)
+        {
+            return velocityControlEnabled;
+        }
+    }   //isDriveVelocityControlEnabled
+
+    /**
+     * This method sets the power of a drive wheel. With velocity control enabled, a non-zero wheel power is turned
+     * into a wheel velocity (wheel power times maxWheelVelocity); zero wheel power always sets power 0 so the motor
+     * stops in its brake or float mode instead of holding zero velocity. If the wheel's encoder is found dead, the
+     * drive base falls back to power control.
+     *
+     * @param motor specifies the drive motor.
+     * @param wheelPower specifies the wheel power (range -1.0 to 1.0).
+     */
+    protected void setWheelPower(TrcMotor motor, double wheelPower)
+    {
+        Double wheelVelocity = null;
+
+        synchronized (velocityControlLock)
+        {
+            if (velocityControlEnabled && wheelPower != 0.0 && !checkEncoderFault(motor))
+            {
+                wheelVelocity = wheelPower*velocityParams.maxWheelVelocity;
+            }
+        }
+
+        if (wheelVelocity != null)
+        {
+            motor.setVelocity(wheelVelocity);
+        }
+        else
+        {
+            motor.setPower(wheelPower);
+        }
+    }   //setWheelPower
+
+    /**
+     * This method checks the given drive motor for a dead encoder: the wheel's power stays saturated while its
+     * velocity stays near zero and another wheel is moving (so the robot is not just pushing against something).
+     * On a fault, it disables velocity control. Must be called with velocityControlLock held.
+     *
+     * @param motor specifies the drive motor to check.
+     * @return true if an encoder fault was detected (velocity control is now disabled), false otherwise.
+     */
+    private boolean checkEncoderFault(TrcMotor motor)
+    {
+        boolean fault = false;
+        int index = -1;
+        double otherWheelMaxVel = 0.0;
+
+        for (int i = 0; i < motors.length; i++)
+        {
+            if (motors[i] == motor)
+            {
+                index = i;
+            }
+            else
+            {
+                otherWheelMaxVel = Math.max(otherWheelMaxVel, Math.abs(motors[i].getVelocity()));
+            }
+        }
+
+        if (index != -1)
+        {
+            double currTime = TrcTimer.getCurrentTime();
+            double power = motor.getPower();
+            double velocity = motor.getVelocity();
+
+            if (Math.abs(power) >= velocityParams.encoderFaultPower &&
+                Math.abs(velocity) < velocityParams.encoderFaultVelocity &&
+                otherWheelMaxVel >= velocityParams.encoderFaultMovingVelocity)
+            {
+                if (encoderFaultStartTimes[index] == null)
+                {
+                    encoderFaultStartTimes[index] = currTime;
+                }
+                else if (currTime - encoderFaultStartTimes[index] >= velocityParams.encoderFaultTimeout)
+                {
+                    tracer.traceErr(
+                        moduleName,
+                        "%s: encoder not reporting (power=%.2f, velocity=%.1f, other wheels up to %.1f for %.2f s), " +
+                        "falling back to power control.",
+                        motor, power, velocity, otherWheelMaxVel, currTime - encoderFaultStartTimes[index]);
+                    velocityControlEnabled = false;
+                    Arrays.fill(encoderFaultStartTimes, null);
+                    fault = true;
+                }
+            }
+            else
+            {
+                encoderFaultStartTimes[index] = null;
+            }
+        }
+
+        return fault;
+    }   //checkEncoderFault
 
     /**
      * This method inverts direction of a given motor in the drive train.

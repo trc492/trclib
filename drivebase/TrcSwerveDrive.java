@@ -417,7 +417,8 @@ public class TrcSwerveDrive extends TrcSimpleDrive
                 boolean allStopped = true;
                 for (int i = 0; i < swerveModules.length; i++)
                 {
-                    swerveModules[i].setPower(drivePowers[i]);
+                    setWheelPower(
+                        swerveModules[i].driveMotor, drivePowers[i]*swerveModules[i].getWheelDirection());
                     if (drivePowers[i] != 0.0)
                     {
                         allStopped = false;
