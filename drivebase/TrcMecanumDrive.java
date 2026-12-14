@@ -145,37 +145,21 @@ public class TrcMecanumDrive extends TrcSimpleDrive
 
             motor = motors[MotorIndex.FrontLeft.value];
             wheelPower = wheelPowers[MotorIndex.FrontLeft.value];
-            if (motorPowerMapper != null)
-            {
-                wheelPower = motorPowerMapper.translateMotorPower(wheelPower, motor.getVelocity());
-            }
             motor.setPower(wheelPower);
             if (wheelPower != 0.0) wheelsPowered = true;
 
             motor = motors[MotorIndex.FrontRight.value];
             wheelPower = wheelPowers[MotorIndex.FrontRight.value];
-            if (motorPowerMapper != null)
-            {
-                wheelPower = motorPowerMapper.translateMotorPower(wheelPower, motor.getVelocity());
-            }
             motor.setPower(wheelPower);
             if (wheelPower != 0.0) wheelsPowered = true;
 
             motor = motors[MotorIndex.BackLeft.value];
             wheelPower = wheelPowers[MotorIndex.BackLeft.value];
-            if (motorPowerMapper != null)
-            {
-                wheelPower = motorPowerMapper.translateMotorPower(wheelPower, motor.getVelocity());
-            }
             motor.setPower(wheelPower);
             if (wheelPower != 0.0) wheelsPowered = true;
 
             motor = motors[MotorIndex.BackRight.value];
             wheelPower = wheelPowers[MotorIndex.BackRight.value];
-            if (motorPowerMapper != null)
-            {
-                wheelPower = motorPowerMapper.translateMotorPower(wheelPower, motor.getVelocity());
-            }
             motor.setPower(wheelPower);
             if (wheelPower != 0.0) wheelsPowered = true;
 

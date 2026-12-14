@@ -97,7 +97,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         public double yDrivePowerLimit = 1.0;
         public TrcPidController.PidCoefficients turnPidCoeffs = null;
         public double turnPowerLimit = 1.0;
-        public TrcPidController.PidCoefficients velPidCoeffs = null;
+        public TrcPidController.PidCoefficients pathVelPidCoeffs = null;
 //        public boolean enableSquid = false;
 
         public Double profiledMaxDriveVelocity = null;
@@ -203,16 +203,17 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         }   //setTurnPidParams
 
         /**
-         * This method sets the parameters for drive base velocity PID control. It is mainly used in PurePursuit drive.
+         * This method sets the PID coefficients of the robot path velocity control used by PurePursuit drive (not
+         * the drive wheel velocity control).
          *
          * @param pidCoeffs specifies the PID Coefficients.
          * @return this object for chaining.
          */
-        public BaseParams setVelocityPidParams(TrcPidController.PidCoefficients pidCoeffs)
+        public BaseParams setPathVelocityPidParams(TrcPidController.PidCoefficients pidCoeffs)
         {
-            this.velPidCoeffs = pidCoeffs;
+            this.pathVelPidCoeffs = pidCoeffs;
             return this;
-        }   //setVelocityPidParams
+        }   //setPathVelocityPidParams
 
         /**
          * This method sets the motion profile parameters of the drive base. This is used in PurePursuit drive
@@ -415,25 +416,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     protected abstract Odometry getOdometryDelta(
         TrcOdometrySensor.Odometry[] prevOdometries, TrcOdometrySensor.Odometry[] currOdometries);
 
-    /**
-     * This interface is provided by the caller to translate the motor power to actual motor power according to
-     * the motor curve. This is useful to linearize the motor performance. This is very useful for many reasons.
-     * It could allow the drive base to drive straight by translating wheel power to actual torque. It could also
-     * allow us to implement our own ramp rate to limit acceleration and deceleration.
-     */
-    public interface MotorPowerMapper
-    {
-        /**
-         * This method is called to translate the desired motor power to the actual motor power taking into
-         * consideration of the motor torque curve with the current motor velocity.
-         *
-         * @param power    specifies the desired motor power.
-         * @param velocity specifies the current motor velocity in the unit of encoder counts per second.
-         * @return resulting motor power.
-         */
-        double translateMotorPower(double power, double velocity);
-    }   //interface MotorPowerMapper
-
     private static final double DEF_SENSITIVITY = 0.5;
 
     public final TrcDbgTrace tracer;
@@ -456,7 +438,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     private TrcOdometryWheels odometryWheels = null;
     private TrcDriveBaseOdometry absoluteOdometry = null;
     private TrcWrapValueConverter absOdoHeadingWrapConverter = null;
-    protected MotorPowerMapper motorPowerMapper = null;
     private double sensitivity = DEF_SENSITIVITY;
 
     // GyroAssist driving.
@@ -1244,16 +1225,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             tracer.traceInfo(moduleName, "motorsState=" + motorsState);
         }
     }   //printMotorsState
-
-    /**
-     * This method sets a motor power mapper. If null, it unsets the previously set mapper.
-     *
-     * @param motorPowerMapper specifies the motor power mapper. If null, clears the mapper.
-     */
-    public void setMotorPowerMapper(MotorPowerMapper motorPowerMapper)
-    {
-        this.motorPowerMapper = motorPowerMapper;
-    }   //setMotorPowerMapper
 
     /**
      * This method sets the sensitivity for the drive() method.

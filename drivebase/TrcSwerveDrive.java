@@ -25,8 +25,6 @@ package trclib.drivebase;
 import org.apache.commons.math3.linear.ArrayRealVector;
 import org.apache.commons.math3.linear.RealVector;
 
-import java.util.Arrays;
-
 import trclib.robotcore.TrcEvent;
 import trclib.sensor.TrcGyro;
 import trclib.dataprocessor.TrcHashMap;
@@ -252,27 +250,6 @@ public class TrcSwerveDrive extends TrcSimpleDrive
     }   //setSteerAngle
 
     /**
-     * Set the velocities of the swerve modules.
-     *
-     * @param velocities 2d array. First dimension is number of modules, in order [lf, rf, lr, rr]. Next dimension is
-     *                   polar vector in (r, theta). Theta is degrees CW, r is in range [-1,1].
-     */
-    public void setModuleVelocities(double[][] velocities)
-    {
-        if (velocities.length != getNumMotors())
-        {
-            throw new IllegalArgumentException("Invalid velocities parameter: " + Arrays.deepToString(velocities));
-        }
-
-        for (int i = 0; i < swerveModules.length; i++)
-        {
-            // Set angles before speed so angle optimization takes effect
-            swerveModules[i].setSteerAngle(velocities[i][1]);
-            swerveModules[i].driveMotor.setVelocity(velocities[i][0]);
-        }
-    }   //setModuleVelocities
-
-    /**
      * This method stops the drive base. If steerNeutral is true, it also sets all steering angles to zero.
      *
      * @param owner      specifies the ID string of the caller for checking ownership, can be null if caller is not
@@ -421,14 +398,6 @@ public class TrcSwerveDrive extends TrcSimpleDrive
                 drivePowers[MotorIndex.BackRight.value] = TrcUtil.magnitude(a, c);
 
                 TrcUtil.normalizeInPlace(drivePowers);
-                if (motorPowerMapper != null)
-                {
-                    for (int i = 0; i < swerveModules.length; i++)
-                    {
-                        drivePowers[i] = motorPowerMapper.translateMotorPower(
-                            drivePowers[i], swerveModules[i].driveMotor.getVelocity());
-                    }
-                }
 
                 for (int i = 0; i < swerveModules.length; i++)
                 {

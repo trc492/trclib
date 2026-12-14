@@ -233,10 +233,6 @@ public class TrcSimpleDrive extends TrcDriveBase
             if (motor != null)
             {
                 wheelPower = leftPower;
-                if (motorPowerMapper != null)
-                {
-                    wheelPower = motorPowerMapper.translateMotorPower(wheelPower, motor.getVelocity());
-                }
                 motor.setPower(wheelPower);
             }
 
@@ -244,10 +240,6 @@ public class TrcSimpleDrive extends TrcDriveBase
             if (motor != null)
             {
                 wheelPower = rightPower;
-                if (motorPowerMapper != null)
-                {
-                    wheelPower = motorPowerMapper.translateMotorPower(wheelPower, motor.getVelocity());
-                }
                 motor.setPower(wheelPower);
             }
 
@@ -255,10 +247,6 @@ public class TrcSimpleDrive extends TrcDriveBase
             if (motor != null)
             {
                 wheelPower = leftPower;
-                if (motorPowerMapper != null)
-                {
-                    wheelPower = motorPowerMapper.translateMotorPower(wheelPower, motor.getVelocity());
-                }
                 motor.setPower(wheelPower);
             }
 
@@ -266,10 +254,6 @@ public class TrcSimpleDrive extends TrcDriveBase
             if (motor != null)
             {
                 wheelPower = rightPower;
-                if (motorPowerMapper != null)
-                {
-                    wheelPower = motorPowerMapper.translateMotorPower(wheelPower, motor.getVelocity());
-                }
                 motor.setPower(wheelPower);
             }
 
@@ -277,10 +261,6 @@ public class TrcSimpleDrive extends TrcDriveBase
             if (motor != null)
             {
                 wheelPower = leftPower;
-                if (motorPowerMapper != null)
-                {
-                    wheelPower = motorPowerMapper.translateMotorPower(wheelPower, motor.getVelocity());
-                }
                 motor.setPower(wheelPower);
             }
 
@@ -288,10 +268,6 @@ public class TrcSimpleDrive extends TrcDriveBase
             if (motor != null)
             {
                 wheelPower = rightPower;
-                if (motorPowerMapper != null)
-                {
-                    wheelPower = motorPowerMapper.translateMotorPower(wheelPower, motor.getVelocity());
-                }
                 motor.setPower(wheelPower);
             }
             setDriveTime(owner, driveTime, event);
