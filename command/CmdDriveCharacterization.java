@@ -55,9 +55,10 @@ import trclib.timer.TrcTimer;
  *       ways) and Strafe (left and right, mecanum drive bases only). A mecanum wheel strafes with its rollers
  *       slipping, which is a different load than driving straight. A swerve module strafes like it drives
  *       straight, only steered 90 degrees, so a strafe would repeat the straight test.</li>
- *   <li>All tests use one clear line in front of and behind the robot: before the strafe test, the robot turns
- *       until its heading is 90 degrees from its start heading, so its side faces along the line; after the strafe
- *       test, it turns back to its start heading. These turns go slowly at a fixed voltage and stop when the
+ *   <li>All tests use one clear line in front of the robot: every run goes forward first and comes back. Before
+ *       the strafe test, the robot turns 90 degrees to the left of its start heading, so its right side faces down
+ *       the line and the first strafe run (to the right) goes down the line too; after the strafe test, it turns
+ *       back to its start heading. These turns go slowly at a fixed voltage and stop when the
  *       heading reaches the target, so they don't need a tuned turn PID (the drive base PIDs are tuned after this
  *       characterization). Being a few degrees off only moves the robot a little to the side of the line.</li>
  *   <li>Each test has four runs, in this order: quasistatic forward, quasistatic backward, dynamic forward, dynamic
@@ -72,7 +73,7 @@ import trclib.timer.TrcTimer;
  *   <li>Forward then backward: the robot comes back to about where it started, and kS, kV and kA are measured in
  *       both directions.</li>
  *   <li>A run ends when the wheels have traveled the test distance on average, or after the run timeout. The robot
- *       needs a clear run of the test distance to the front and back. In a strafe the robot travels less than its
+ *       needs a clear run of the test distance in front of it. In a strafe the robot travels less than its
  *       wheels because the rollers slip; in a turn the wheels travel the test distance along their arcs.</li>
  *   <li>The robot stands still for one second before the first run (the battery voltage read then is the resting
  *       voltage), between runs, and before and after each turn to a heading.</li>
@@ -751,7 +752,9 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
 
                         if (nextTest == TestType.Strafe && prevTest != TestType.Strafe)
                         {
-                            targetHeading = startHeading + 90.0;
+                            // Heading is clockwise positive: -90 turns the robot left, so a strafe to the right goes
+                            // the way the robot faced at the start.
+                            targetHeading = startHeading - 90.0;
                             nextState = State.START_TURN;
                         }
                         else if (nextTest == null && prevTest == TestType.Strafe)
