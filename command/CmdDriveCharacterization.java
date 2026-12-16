@@ -75,6 +75,8 @@ import trclib.timer.TrcTimer;
  *   <li>A run ends when the wheels have traveled the test distance on average, or after the run timeout. The robot
  *       needs a clear run of the test distance in front of it. In a strafe the robot travels less than its
  *       wheels because the rollers slip; in a turn the wheels travel the test distance along their arcs.</li>
+ *   <li>With a start offset (Params.setStartOffset), the robot first drives slowly forward by that distance, e.g.
+ *       from a start position against a wall to where it has room to turn in place. All runs start from there.</li>
  *   <li>The robot stands still for one second before the first run (the battery voltage read then is the resting
  *       voltage), between runs, and before and after each turn to a heading.</li>
  *   <li>After the last run, the model is fitted and the results are written to the trace log.</li>
@@ -113,8 +115,9 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
     public static final double DEF_MAX_VEL_ERROR        = 2.0;      //in inches per second
     public static final double DEF_MAX_CONTROL_EFFORT   = 7.0;      //in volts
     public static final double DEF_CONTROL_PERIOD       = 0.02;     //in seconds
-    // Voltage of the slow turns to a heading before and after the strafe test.
+    // Voltage of the slow turns to a heading before and after the strafe test, and of the start offset move.
     private static final double HEADING_TURN_VOLTAGE    = 3.0;      //in volts
+    private static final double START_OFFSET_VOLTAGE    = 3.0;      //in volts
     // Pause before the first run and between runs, so the robot comes to a stop and the battery recovers.
     private static final double REST_TIME               = 1.0;      //in seconds
     // TrcRobot.getBatteryVoltage may not be cached, so it is not read every loop.
@@ -163,6 +166,7 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
         public double maxVelError = DEF_MAX_VEL_ERROR;
         public double maxControlEffort = DEF_MAX_CONTROL_EFFORT;
         public double controlPeriod = DEF_CONTROL_PERIOD;
+        public double startOffset = 0.0;
 
         /**
          * Constructor: Creates an instance of the object.
@@ -196,7 +200,8 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
                    ",minBatteryVoltage=" + minBatteryVoltage +
                    ",maxVelError=" + maxVelError +
                    ",maxControlEffort=" + maxControlEffort +
-                   ",controlPeriod=" + controlPeriod;
+                   ",controlPeriod=" + controlPeriod +
+                   ",startOffset=" + startOffset;
         }   //toString
 
         /**
@@ -284,6 +289,20 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
             this.controlPeriod = controlPeriod;
             return this;
         }   //setLqrParams
+
+        /**
+         * This method sets the start offset: before the first run, the robot drives slowly forward by this distance,
+         * e.g. from a start position against a wall to where it has room to turn in place. All runs start from
+         * there, so the clear run in front of the robot is measured from there too.
+         *
+         * @param startOffset specifies the start offset in inches (wheel travel), 0 for none.
+         * @return this object for chaining.
+         */
+        public Params setStartOffset(double startOffset)
+        {
+            this.startOffset = startOffset;
+            return this;
+        }   //setStartOffset
 
     }   //class Params
 
@@ -475,7 +494,8 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
 
     private enum State
     {
-        START,          //Wait for the robot to stand still before the first run.
+        START,          //Start the start offset move if there is one, else wait for the robot to stand still.
+        START_OFFSET,   //Drive forward by the start offset, then rest before the first run.
         START_RUN,      //Remember where the wheels are and start a run.
         RUN,            //Drive the run until the wheels have traveled the test distance, then rest.
         START_TURN,     //Start a slow turn to targetHeading (before and after the strafe test).
@@ -493,8 +513,9 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
     private final double posScale;
     // The runs of all the tests, in order.
     private final Run[] runs;
-    // The wheel positions in inches at the start of the current run, to measure how far the wheels travelled.
-    private final double[] runStartPositions;
+    // The wheel positions in inches at the start of the current move (start offset or run), to measure how far the
+    // wheels travelled (see markWheelPositions and getWheelTravel).
+    private final double[] wheelStartPositions;
     private final TrcBufferLogger logger;
     private final TrcEvent event;
     private final TrcTimer timer;
@@ -508,6 +529,8 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
     private double targetHeading = 0.0;
     private double headingTurnStartTime = 0.0;
     private double headingTurnDirection = 0.0;
+    // When the start offset move started.
+    private double startOffsetTime = 0.0;
     // Battery voltage with the robot standing still before the first run, and the lowest battery voltage during the
     // dynamic runs: the difference is the voltage drop under drive load (sag), used for maxWheelVelocity.
     private Double restingVoltage = null;
@@ -548,10 +571,10 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
             runs[i*4 + 2] = new Run(tests[i], true, 1.0);
             runs[i*4 + 3] = new Run(tests[i], true, -1.0);
         }
-        this.runStartPositions = new double[wheelMotors.length];
+        this.wheelStartPositions = new double[wheelMotors.length];
 
-        // The logger records a sample of these columns every IO loop, into a buffer big enough for all the runs and
-        // the two turns to a heading at their timeout, plus the rests.
+        // The logger records a sample of these columns every IO loop, into a buffer big enough for all the runs, the
+        // start offset move and the two turns to a heading at their timeout, plus the rests.
         TrcBufferLogger.Column[] columns =
             new TrcBufferLogger.Column[FIELD_FIRST_WHEEL + FIELDS_PER_WHEEL*wheelMotors.length];
         columns[FIELD_RUN] = new TrcBufferLogger.Column("run", "%.0f", () -> sampleRun);
@@ -569,7 +592,7 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
                 motor.getName() + ".vel", "%.2f", () -> motor.getVelocity()*posScale);
         }
         this.logger = TrcBufferLogger.createByDuration(
-            moduleName, (runs.length + 2)*(params.runTimeout + REST_TIME) + 2.0*REST_TIME, columns);
+            moduleName, (runs.length + 3)*(params.runTimeout + REST_TIME) + 2.0*REST_TIME, columns);
 
         this.event = new TrcEvent(moduleName);
         this.timer = new TrcTimer(moduleName);
@@ -681,10 +704,37 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
             switch (state)
             {
                 case START:
-                    // Let the robot stand still for REST_TIME so the first battery reading in START_RUN is the
-                    // resting voltage.
-                    timer.set(REST_TIME, event);
-                    sm.waitForEvents(State.START_RUN, event);
+                    // With no start offset, rest so START_RUN reads the resting battery voltage. With one, drive the
+                    // start offset first: START_OFFSET rests after the move, before the first run.
+                    if (params.startOffset <= 0.0)
+                    {
+                        timer.set(REST_TIME, event);
+                        sm.waitForEvents(State.START_RUN, event);
+                        break;
+                    }
+                    markWheelPositions();
+                    startOffsetTime = currTime;
+                    sm.setState(State.START_OFFSET);
+                    //
+                    // Intentionally falling through to START_OFFSET.
+                    //
+                case START_OFFSET:
+                    // Drive slowly forward at START_OFFSET_VOLTAGE until the wheels have travelled the start offset
+                    // on average (or at runTimeout), then rest before the first run (the rest also gives START_RUN
+                    // the resting battery voltage).
+                    double offsetTravel = getWheelTravel();
+
+                    drive(TestType.Straight, TrcUtil.clipRange(START_OFFSET_VOLTAGE/batteryVoltage));
+
+                    if (offsetTravel >= params.startOffset || currTime - startOffsetTime >= params.runTimeout)
+                    {
+                        driveBase.stop();
+                        tracer.traceInfo(
+                            moduleName, "Start offset: %.1f of %.1f in in %.1f s.",
+                            offsetTravel, params.startOffset, currTime - startOffsetTime);
+                        timer.set(REST_TIME, event);
+                        sm.waitForEvents(State.START_RUN, event);
+                    }
                     break;
 
                 case START_RUN:
@@ -694,12 +744,9 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
                         restingVoltage = batteryVoltage;
                         startHeading = driveBase.getHeading();
                     }
-                    // Remember where each wheel is (in inches), to measure in RUN how far the wheels travelled.
-                    // Start the run clock, and tell the logger which run the samples belong to.
-                    for (int i = 0; i < wheelMotors.length; i++)
-                    {
-                        runStartPositions[i] = wheelMotors[i].getPosition()*posScale;
-                    }
+                    // Mark the wheel positions to measure in RUN how far the wheels travelled, start the run clock,
+                    // and tell the logger which run the samples belong to.
+                    markWheelPositions();
                     runStartTime = currTime;
                     sampleRun = runIndex;
                     sm.setState(State.RUN);
@@ -714,7 +761,7 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
                     Run run = runs[runIndex];
                     double runTime = currTime - runStartTime;
                     double voltage = run.dynamic? params.stepVoltage: params.rampRate*runTime;
-                    double travel = 0.0;
+                    double travel = getWheelTravel();
 
                     drive(run.test, TrcUtil.clipRange(voltage/batteryVoltage)*run.direction);
                     // The battery voltage drops most under the dynamic step: remember the lowest reading.
@@ -723,12 +770,6 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
                         minLoadVoltage =
                             minLoadVoltage == null? batteryVoltage: Math.min(minLoadVoltage, batteryVoltage);
                     }
-
-                    for (int i = 0; i < wheelMotors.length; i++)
-                    {
-                        travel += Math.abs(wheelMotors[i].getPosition()*posScale - runStartPositions[i]);
-                    }
-                    travel /= wheelMotors.length;
 
                     if (travel >= params.testDistance || runTime >= params.runTimeout)
                     {
@@ -872,6 +913,34 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
                 break;
         }
     }   //drive
+
+    /**
+     * This method remembers where each wheel is (in inches), to measure later how far the wheels travelled.
+     */
+    private void markWheelPositions()
+    {
+        for (int i = 0; i < wheelMotors.length; i++)
+        {
+            wheelStartPositions[i] = wheelMotors[i].getPosition()*posScale;
+        }
+    }   //markWheelPositions
+
+    /**
+     * This method returns how far the wheels travelled since markWheelPositions, averaged over all wheels.
+     *
+     * @return average wheel travel in inches.
+     */
+    private double getWheelTravel()
+    {
+        double travel = 0.0;
+
+        for (int i = 0; i < wheelMotors.length; i++)
+        {
+            travel += Math.abs(wheelMotors[i].getPosition()*posScale - wheelStartPositions[i]);
+        }
+
+        return travel/wheelMotors.length;
+    }   //getWheelTravel
 
     /**
      * This method stops the robot and the recording, and restores drive velocity control if it was on.
