@@ -101,43 +101,6 @@ public class TrcRobot
 
     }   //interface RobotMode
 
-    /**
-     * This interface is used to implement a robot command. A robot command consists of a sequence of actions
-     * typically executed using a state machine. It can be used to implement an entire autonomous strategy or
-     * it can implement a subset of an autonomous strategy that can be reused as a common portion of multiple
-     * autonomous strategies. This helps to reduce code duplication and improves code maintenance.
-     */
-    public interface RobotCommand
-    {
-        /**
-         * This method starts the RobotCommand. It is called to set the state to start from the beginning. Typically,
-         * you will reset the state machine to the initial state and reset any timers used by the command.
-         */
-        void start();
-
-        /**
-         * This method is called to cancel the RobotCommand prematurely.
-         */
-        void cancel();
-
-        /**
-         * This method checks if the current RobotCommand is running.
-         *
-         * @return True if the command is running, false otherwise.
-         */
-        boolean isActive();
-
-        /**
-         * This method is call periodically to perform the robot command. Typically, it is implemented by using
-         * a state machine.
-         *
-         * @param elapsedTime specifies the elapsed time of the period in seconds.
-         * @return true if the command is done, false otherwise.
-         */
-        boolean cmdPeriodic(double elapsedTime);
-
-    }   //interface RobotCommand
-
     private static RunMode currRunMode = RunMode.INVALID_MODE;
     private static volatile BooleanSupplier stopRequestedSupplier = null;
     private static volatile Runnable sensorCacheRefresher = null;

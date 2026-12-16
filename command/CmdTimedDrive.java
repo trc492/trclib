@@ -22,11 +22,10 @@
 
 package trclib.command;
 
-import trclib.driverio.TrcDashboard;
-import trclib.robotcore.TrcDbgTrace;
 import trclib.drivebase.TrcDriveBase;
+import trclib.driverio.TrcDashboard;
+import trclib.robotcore.TrcCommand;
 import trclib.robotcore.TrcEvent;
-import trclib.robotcore.TrcRobot;
 import trclib.robotcore.TrcStateMachine;
 import trclib.timer.TrcTimer;
 
@@ -34,7 +33,7 @@ import trclib.timer.TrcTimer;
  * This class implements a generic timed drive command. The command drives the robot in the given direction
  * for the given amount of time.
  */
-public class CmdTimedDrive implements TrcRobot.RobotCommand
+public class CmdTimedDrive extends TrcCommand
 {
     private enum State
     {
@@ -44,7 +43,6 @@ public class CmdTimedDrive implements TrcRobot.RobotCommand
     }   //enum State
 
     private final TrcDashboard dashboard = TrcDashboard.getInstance();
-    private final TrcDbgTrace tracer = new TrcDbgTrace();
     private final TrcDriveBase driveBase;
     private final double delay;
     private final double driveTime;
@@ -58,6 +56,7 @@ public class CmdTimedDrive implements TrcRobot.RobotCommand
     /**
      * Constructor: Create an instance of the object.
      *
+     * @param instanceName specifies the instance name.
      * @param driveBase specifies the drive base object.
      * @param delay specifies delay in seconds before timed drive starts. 0 means no delay.
      * @param driveTime specifies the amount of drive time in seconds.
@@ -66,13 +65,12 @@ public class CmdTimedDrive implements TrcRobot.RobotCommand
      * @param turnPower specifies the motor power for turning.
      */
     public CmdTimedDrive(
-        TrcDriveBase driveBase, double delay, double driveTime,
+        String instanceName, TrcDriveBase driveBase, double delay, double driveTime,
         double xDrivePower, double yDrivePower, double turnPower)
     {
-        final String moduleName = getClass().getSimpleName();
-
+        super(instanceName);
         tracer.traceInfo(
-            moduleName, "delay=%.3f, time=%.1f, xPower=%.1f, yPower=%.1f, turnPower=%.1f",
+            instanceName, "delay=%.3f, time=%.1f, xPower=%.1f, yPower=%.1f, turnPower=%.1f",
             delay, driveTime, xDrivePower, yDrivePower, turnPower);
         this.driveBase = driveBase;
         this.delay = delay;
@@ -80,54 +78,45 @@ public class CmdTimedDrive implements TrcRobot.RobotCommand
         this.xDrivePower = xDrivePower;
         this.yDrivePower = yDrivePower;
         this.turnPower = turnPower;
-        event = new TrcEvent(moduleName);
-        timer = new TrcTimer(moduleName);
-        sm = new TrcStateMachine<>(moduleName);
+        event = new TrcEvent(instanceName);
+        timer = new TrcTimer(instanceName);
+        sm = new TrcStateMachine<>(instanceName);
     }   //CmdTimedDrive
 
     //
-    // Implements the TrcRobot.AutoStrategy interface.
+    // Implements the TrcCommand abstract methods.
     //
 
     /**
-     * This method starts the RobotCommand. It is called to set the state to start from the beginning. Typically,
-     * you will reset the state machine to the initial state and reset any timers used by the command.
+     * This method is called by start to set up the command to run from the beginning.
      */
     @Override
-    public void start()
+    protected void startCommand()
     {
         sm.start(State.DO_DELAY);
-    }   //start
+    }   //startCommand
 
     /**
-     * This method cancels the command if it is active.
+     * This method is called when the command is completed or canceled to stop it.
+     *
+     * @param completed specifies true if the command completed, false if it was canceled.
      */
     @Override
-    public void cancel()
+    protected void stopCommand(boolean completed)
     {
+        timer.cancel();
         driveBase.stop();
         sm.stop();
-    }   //cancel
+    }   //stopCommand
 
     /**
-     * This method checks if the current RobotCommand  is running.
-     *
-     * @return true if the command is running, false otherwise.
-     */
-    @Override
-    public boolean isActive()
-    {
-        return sm.isEnabled();
-    }   //isActive
-
-    /**
-     * This method must be called periodically by the caller to drive the command sequence forward.
+     * This method is called periodically on the main robot thread to run the command sequence.
      *
      * @param elapsedTime specifies the elapsed time in seconds since the start of the robot mode.
      * @return true if the command sequence is completed, false otherwise.
      */
     @Override
-    public boolean cmdPeriodic(double elapsedTime)
+    protected boolean runCmdTask(double elapsedTime)
     {
         State state = sm.checkReadyAndGetState();
 
@@ -179,12 +168,12 @@ public class CmdTimedDrive implements TrcRobot.RobotCommand
                     //
                     // We are done.
                     //
-                    cancel();
+                    sm.stop();
                     break;
             }
         }
 
         return !sm.isEnabled();
-    }   //cmdPeriodic
+    }   //runCmdTask
 
 }   //class CmdTimedDrive

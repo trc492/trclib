@@ -30,7 +30,7 @@ import trclib.drivebase.TrcDriveBase;
 import trclib.driverio.TrcDashboard;
 import trclib.motor.TrcMotor;
 import trclib.pathdrive.TrcPose2D;
-import trclib.robotcore.TrcDbgTrace;
+import trclib.robotcore.TrcCommand;
 import trclib.robotcore.TrcRobot;
 import trclib.timer.TrcTimer;
 
@@ -42,19 +42,16 @@ import trclib.timer.TrcTimer;
  * measures the maximum drive wheel velocity (in the drive motors' scaled units, e.g. inches per second when the
  * wheel position scale is set) with the battery voltage at that moment, for the drive velocity control parameters.
  */
-public class CmdDriveSpeedTest implements TrcRobot.RobotCommand
+public class CmdDriveSpeedTest extends TrcCommand
 {
-    private static final String moduleName = CmdDriveSpeedTest.class.getSimpleName();
     public static final double DEF_ACCEL_SAMPLE_PERIOD = 0.1;   // in seconds
     private static final double BATTERY_READ_INTERVAL = 0.5;    // in seconds
 
     private final TrcDashboard dashboard = TrcDashboard.getInstance();
-    private final TrcDbgTrace tracer = new TrcDbgTrace();
     private final TrcDriveBase driveBase;
     private final TrcMotor[] wheelMotors;
     private final double[] maxWheelVelocities;
     private final double accelSamplePeriod;
-    private boolean active = false;
     // Current values.
     private double velocity = 0.0;
     private double acceleration = 0.0;
@@ -77,11 +74,13 @@ public class CmdDriveSpeedTest implements TrcRobot.RobotCommand
     /**
      * Constructor: Creates an instance of the object.
      *
+     * @param instanceName specifies the instance name.
      * @param driveBase specifies the drive base to measure.
      * @param accelSamplePeriod specifies the period in seconds over which acceleration and deceleration are computed.
      */
-    public CmdDriveSpeedTest(TrcDriveBase driveBase, double accelSamplePeriod)
+    public CmdDriveSpeedTest(String instanceName, TrcDriveBase driveBase, double accelSamplePeriod)
     {
+        super(instanceName);
         this.driveBase = driveBase;
         this.wheelMotors = driveBase.getMotors();
         this.maxWheelVelocities = new double[wheelMotors.length];
@@ -91,11 +90,12 @@ public class CmdDriveSpeedTest implements TrcRobot.RobotCommand
     /**
      * Constructor: Creates an instance of the object with the default acceleration sample period.
      *
+     * @param instanceName specifies the instance name.
      * @param driveBase specifies the drive base to measure.
      */
-    public CmdDriveSpeedTest(TrcDriveBase driveBase)
+    public CmdDriveSpeedTest(String instanceName, TrcDriveBase driveBase)
     {
-        this(driveBase, DEF_ACCEL_SAMPLE_PERIOD);
+        this(instanceName, driveBase, DEF_ACCEL_SAMPLE_PERIOD);
     }   //CmdDriveSpeedTest
 
     /**
@@ -115,14 +115,14 @@ public class CmdDriveSpeedTest implements TrcRobot.RobotCommand
     }   //toString
 
     //
-    // Implements the TrcRobot.RobotCommand interface.
+    // Implements the TrcCommand abstract methods.
     //
 
     /**
-     * This method starts the measurement from scratch.
+     * This method is called by start to set up the measurement from scratch.
      */
     @Override
-    public void start()
+    protected void startCommand()
     {
         velocity = acceleration = deceleration = turnRate = 0.0;
         maxVelocity = maxAcceleration = maxDeceleration = maxTurnRate = 0.0;
@@ -131,84 +131,67 @@ public class CmdDriveSpeedTest implements TrcRobot.RobotCommand
         maxWheelVelocityBattery = null;
         sampleTime = null;
         batteryReadTime = null;
-        active = true;
-    }   //start
+    }   //startCommand
 
     /**
-     * This method stops the measurement and logs the results.
+     * This method is called when the measurement is canceled (it runs until canceled) to log the results.
+     *
+     * @param completed specifies true if the command completed, false if it was canceled.
      */
     @Override
-    public void cancel()
+    protected void stopCommand(boolean completed)
     {
-        if (active)
-        {
-            active = false;
-            tracer.traceInfo(moduleName, "Drive speed test: %s", this);
-        }
-    }   //cancel
+        tracer.traceInfo(instanceName, "Drive speed test: %s", this);
+    }   //stopCommand
 
     /**
-     * This method checks if the measurement is running.
+     * This method is called periodically on the main robot thread to take a measurement sample.
      *
-     * @return true if the measurement is running, false otherwise.
-     */
-    @Override
-    public boolean isActive()
-    {
-        return active;
-    }   //isActive
-
-    /**
-     * This method is called periodically to take a measurement sample.
-     *
-     * @param elapsedTime specifies the elapsed time of the period in seconds.
+     * @param elapsedTime specifies the elapsed time in seconds since the start of the robot mode.
      * @return false, the measurement runs until canceled.
      */
     @Override
-    public boolean cmdPeriodic(double elapsedTime)
+    protected boolean runCmdTask(double elapsedTime)
     {
-        if (active)
+        double currTime = TrcTimer.getCurrentTime();
+        TrcPose2D robotVel = driveBase.getRobotVelocity();
+
+        velocity = TrcUtil.magnitude(robotVel.x, robotVel.y);
+        turnRate = Math.abs(robotVel.angle);
+        maxVelocity = Math.max(maxVelocity, velocity);
+        maxTurnRate = Math.max(maxTurnRate, turnRate);
+
+        for (int i = 0; i < wheelMotors.length; i++)
         {
-            double currTime = TrcTimer.getCurrentTime();
-            TrcPose2D robotVel = driveBase.getRobotVelocity();
+            double wheelVel = Math.abs(wheelMotors[i].getVelocity());
 
-            velocity = TrcUtil.magnitude(robotVel.x, robotVel.y);
-            turnRate = Math.abs(robotVel.angle);
-            maxVelocity = Math.max(maxVelocity, velocity);
-            maxTurnRate = Math.max(maxTurnRate, turnRate);
-
-            for (int i = 0; i < wheelMotors.length; i++)
+            maxWheelVelocities[i] = Math.max(maxWheelVelocities[i], wheelVel);
+            if (wheelVel > maxWheelVelocity)
             {
-                double wheelVel = Math.abs(wheelMotors[i].getVelocity());
-
-                maxWheelVelocities[i] = Math.max(maxWheelVelocities[i], wheelVel);
-                if (wheelVel > maxWheelVelocity)
-                {
-                    maxWheelVelocity = wheelVel;
-                    maxWheelVelocityBattery = getBatteryVoltage(currTime);
-                }
-            }
-
-            if (sampleTime == null)
-            {
-                sampleTime = currTime;
-                sampleVelocity = velocity;
-            }
-            else if (currTime - sampleTime >= accelSamplePeriod)
-            {
-                double velChangeRate = (velocity - sampleVelocity)/(currTime - sampleTime);
-
-                acceleration = Math.max(velChangeRate, 0.0);
-                deceleration = Math.max(-velChangeRate, 0.0);
-                maxAcceleration = Math.max(maxAcceleration, acceleration);
-                maxDeceleration = Math.max(maxDeceleration, deceleration);
-                sampleTime = currTime;
-                sampleVelocity = velocity;
+                maxWheelVelocity = wheelVel;
+                maxWheelVelocityBattery = getBatteryVoltage(currTime);
             }
         }
 
+        if (sampleTime == null)
+        {
+            sampleTime = currTime;
+            sampleVelocity = velocity;
+        }
+        else if (currTime - sampleTime >= accelSamplePeriod)
+        {
+            double velChangeRate = (velocity - sampleVelocity)/(currTime - sampleTime);
+
+            acceleration = Math.max(velChangeRate, 0.0);
+            deceleration = Math.max(-velChangeRate, 0.0);
+            maxAcceleration = Math.max(maxAcceleration, acceleration);
+            maxDeceleration = Math.max(maxDeceleration, deceleration);
+            sampleTime = currTime;
+            sampleVelocity = velocity;
+        }
+
         return false;
-    }   //cmdPeriodic
+    }   //runCmdTask
 
     /**
      * This method returns the battery voltage, reading it at most every BATTERY_READ_INTERVAL because reading the

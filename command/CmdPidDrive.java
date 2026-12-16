@@ -29,9 +29,8 @@ import trclib.drivebase.TrcDriveBase;
 import trclib.driverio.TrcDashboard;
 import trclib.pathdrive.TrcPidDrive;
 import trclib.pathdrive.TrcPose2D;
-import trclib.robotcore.TrcDbgTrace;
+import trclib.robotcore.TrcCommand;
 import trclib.robotcore.TrcEvent;
-import trclib.robotcore.TrcRobot;
 import trclib.robotcore.TrcStateMachine;
 import trclib.timer.TrcTimer;
 
@@ -43,7 +42,7 @@ import trclib.timer.TrcTimer;
  * controller. The caller can also use the encoders to control the X and Y PID controllers but a camera to
  * control the turn PID controller.
  */
-public class CmdPidDrive implements TrcRobot.RobotCommand
+public class CmdPidDrive extends TrcCommand
 {
     private enum State
     {
@@ -52,10 +51,8 @@ public class CmdPidDrive implements TrcRobot.RobotCommand
         DONE
     }   //enum State
 
-    private final String moduleName = getClass().getSimpleName();
     private final TrcDashboard dashboard = TrcDashboard.getInstance();
 
-    private final TrcDbgTrace tracer;
     private final TrcDriveBase driveBase;
     private final TrcPidDrive pidDrive;
     private final boolean useSensorOdometry;
@@ -70,8 +67,12 @@ public class CmdPidDrive implements TrcRobot.RobotCommand
     private final double oldYOutputLimit;
     private final double oldTurnOutputLimit;
 
+    // The path set by setPath (pathPoints is null until it is set).
     private double delay;
-    private TrcPose2D[] pathPoints;
+    private Double drivePowerLimit;
+    private Double turnPowerLimit;
+    private TrcPidController.PidCoefficients tunePidCoeff;
+    private TrcPose2D[] pathPoints = null;
     private int pathIndex;
 
     private TrcPidController tunePidCtrl = null;
@@ -82,20 +83,21 @@ public class CmdPidDrive implements TrcRobot.RobotCommand
     /**
      * Constructor: Create an instance of the object.
      *
+     * @param instanceName specifies the instance name.
      * @param driveBase specifies the drive base object.
      * @param pidDrive specifies the PID drive object to be used for PID controlled drive.
      * @param useSensorOdometry specifies true to use the sensor odometry, false to use drive base odometry.
      */
-    public CmdPidDrive(TrcDriveBase driveBase, TrcPidDrive pidDrive, boolean useSensorOdometry)
+    public CmdPidDrive(String instanceName, TrcDriveBase driveBase, TrcPidDrive pidDrive, boolean useSensorOdometry)
     {
-        this.tracer = new TrcDbgTrace();
+        super(instanceName);
         this.driveBase = driveBase;
         this.pidDrive = pidDrive;
         this.useSensorOdometry = useSensorOdometry;
 
-        event = new TrcEvent(moduleName);
-        timer = new TrcTimer(moduleName);
-        sm = new TrcStateMachine<>(moduleName);
+        event = new TrcEvent(instanceName);
+        timer = new TrcTimer(instanceName);
+        sm = new TrcStateMachine<>(instanceName);
 
         xPidCtrl = pidDrive.getXPidCtrl();
         yPidCtrl = pidDrive.getYPidCtrl();
@@ -109,16 +111,17 @@ public class CmdPidDrive implements TrcRobot.RobotCommand
     /**
      * Constructor: Create an instance of the object.
      *
+     * @param instanceName specifies the instance name.
      * @param driveBase specifies the drive base object.
      * @param pidDrive specifies the PID drive object to be used for PID controlled drive.
      */
-    public CmdPidDrive(TrcDriveBase driveBase, TrcPidDrive pidDrive)
+    public CmdPidDrive(String instanceName, TrcDriveBase driveBase, TrcPidDrive pidDrive)
     {
-        this(driveBase, pidDrive, false);
+        this(instanceName, driveBase, pidDrive, false);
     }   //CmdPidDrive
 
     /**
-     * This method starts the specified PID drive run.
+     * This method sets the path of the PID drive run that start runs.
      *
      * @param delay specifies delay in seconds before PID drive starts. 0 means no delay.
      * @param drivePowerLimit specifies the power limit to be applied for the PID controlled drive, can be null
@@ -129,7 +132,7 @@ public class CmdPidDrive implements TrcRobot.RobotCommand
      *        tune mode.
      * @param pathPoints specifies one or more points on the path.
      */
-    public void startPath(
+    public void setPath(
         double delay, Double drivePowerLimit, Double turnPowerLimit, TrcPidController.PidCoefficients tunePidCoeff,
         TrcPose2D... pathPoints)
     {
@@ -138,11 +141,33 @@ public class CmdPidDrive implements TrcRobot.RobotCommand
             throw new IllegalArgumentException("pathPoints must contain at least one point.");
         }
         tracer.traceInfo(
-            moduleName, "delay=%.3f,powerLimit=%.1f,tunePidCoeff=%s,path=%s",
+            instanceName, "delay=%.3f,powerLimit=%.1f,tunePidCoeff=%s,path=%s",
             delay, drivePowerLimit, tunePidCoeff, Arrays.toString(pathPoints));
 
         this.delay = delay;
+        this.drivePowerLimit = drivePowerLimit;
+        this.turnPowerLimit = turnPowerLimit;
+        this.tunePidCoeff = tunePidCoeff;
         this.pathPoints = pathPoints;
+    }   //setPath
+
+    //
+    // Implements the TrcCommand abstract methods.
+    //
+
+    /**
+     * This method is called by start to set up the PID drive run on the path set by setPath.
+     *
+     * @throws IllegalStateException if no path was set.
+     */
+    @Override
+    protected void startCommand()
+    {
+        if (pathPoints == null)
+        {
+            throw new IllegalStateException(instanceName + ": setPath must be called before start.");
+        }
+
         if (drivePowerLimit != null)
         {
             if (xPidCtrl != null) xPidCtrl.setOutputLimit(drivePowerLimit);
@@ -165,7 +190,7 @@ public class CmdPidDrive implements TrcRobot.RobotCommand
 
                 tunePidCtrl.setPidCoefficients(tunePidCoeff);
                 tunePidCtrl.setAbsoluteSetPoint(false);
-                tracer.traceInfo(moduleName, tunePidCtrl + ": PidCoeff=" + tunePidCoeff);
+                tracer.traceInfo(instanceName, tunePidCtrl + ": PidCoeff=" + tunePidCoeff);
             }
             //
             // Do not optimize turning if we are tuning PID.
@@ -175,27 +200,17 @@ public class CmdPidDrive implements TrcRobot.RobotCommand
         }
 
         sm.start(State.DO_DELAY);
-    }   //startPath
-
-    //
-    // Implements the TrcRobot.RobotCommand interface.
-    //
+    }   //startCommand
 
     /**
-     * This method starts the RobotCommand. It is called to set the state to start from the beginning. Typically,
-     * you will reset the state machine to the initial state and reset any timers used by the command.
+     * This method is called when the command is completed or canceled to stop it and restore the settings it changed.
+     *
+     * @param completed specifies true if the command completed, false if it was canceled.
      */
     @Override
-    public void start()
+    protected void stopCommand(boolean completed)
     {
-    }   //start
-
-    /**
-     * This method cancels the command if it is active.
-     */
-    @Override
-    public void cancel()
-    {
+        timer.cancel();
         if (pidDrive.isActive())
         {
             pidDrive.cancel();
@@ -225,26 +240,16 @@ public class CmdPidDrive implements TrcRobot.RobotCommand
 
         tunePidCtrl = null;
         sm.stop();
-    }   //cancel
+    }   //stopCommand
 
     /**
-     * This method checks if the current RobotCommand  is running.
-     *
-     * @return true if the command is running, false otherwise.
-     */
-    public boolean isActive()
-    {
-        return sm.isEnabled();
-    }   //isActive
-
-    /**
-     * This method must be called periodically by the caller to drive the command sequence forward.
+     * This method is called periodically on the main robot thread to run the command sequence.
      *
      * @param elapsedTime specifies the elapsed time in seconds since the start of the robot mode.
      * @return true if the command sequence is completed, false otherwise.
      */
     @Override
-    public boolean cmdPeriodic(double elapsedTime)
+    protected boolean runCmdTask(double elapsedTime)
     {
         State state = sm.checkReadyAndGetState();
 
@@ -304,14 +309,14 @@ public class CmdPidDrive implements TrcRobot.RobotCommand
 
                 case DONE:
                 default:
-                    // We are done, restore everything.
-                    cancel();
+                    // We are done (stopCommand restores everything).
+                    sm.stop();
                     break;
             }
             tracer.tracePostStateInfo(sm.toString(), state, driveBase, pidDrive);
         }
 
         return !sm.isEnabled();
-    }   //cmdPeriodic
+    }   //runCmdTask
 
 }   //class CmdPidDrive

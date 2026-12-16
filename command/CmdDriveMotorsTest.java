@@ -27,10 +27,9 @@ import java.util.Locale;
 import trclib.drivebase.TrcDriveBase;
 import trclib.drivebase.TrcSwerveDrive;
 import trclib.driverio.TrcDashboard;
-import trclib.robotcore.TrcDbgTrace;
-import trclib.robotcore.TrcEvent;
 import trclib.motor.TrcMotor;
-import trclib.robotcore.TrcRobot;
+import trclib.robotcore.TrcCommand;
+import trclib.robotcore.TrcEvent;
 import trclib.robotcore.TrcStateMachine;
 import trclib.timer.TrcTimer;
 
@@ -38,7 +37,7 @@ import trclib.timer.TrcTimer;
  * This class implements the drive base motors test. This test will spin each of the drive base motors at the
  * specified drive power for the specified period of time.
  */
-public class CmdDriveMotorsTest implements TrcRobot.RobotCommand
+public class CmdDriveMotorsTest extends TrcCommand
 {
     private enum State
     {
@@ -47,7 +46,6 @@ public class CmdDriveMotorsTest implements TrcRobot.RobotCommand
     }   //enum State
 
     private final TrcDashboard dashboard = TrcDashboard.getInstance();
-    private final TrcDbgTrace tracer = new TrcDbgTrace();
     private final TrcDriveBase driveBase;
     private final TrcMotor[] motors;
     private final double driveTime;
@@ -60,68 +58,61 @@ public class CmdDriveMotorsTest implements TrcRobot.RobotCommand
     /**
      * Constructor: Create an instance of the object.
      *
+     * @param instanceName specifies the instance name.
      * @param driveBase specifies the drive base object.
      * @param motors specifies the array of motors on the drive base.
      * @param driveTime specifies the amount of drive time in seconds.
      * @param drivePower specifies the motor power.
      */
-    public CmdDriveMotorsTest(TrcDriveBase driveBase, TrcMotor[] motors, double driveTime, double drivePower)
+    public CmdDriveMotorsTest(
+        String instanceName, TrcDriveBase driveBase, TrcMotor[] motors, double driveTime, double drivePower)
     {
-        final String moduleName = getClass().getSimpleName();
-
+        super(instanceName);
         this.driveBase = driveBase;
         this.motors = motors;
         this.driveTime = driveTime;
         this.drivePower = drivePower;
-        event = new TrcEvent(moduleName);
-        timer = new TrcTimer(moduleName);
-        sm = new TrcStateMachine<>(moduleName);
+        event = new TrcEvent(instanceName);
+        timer = new TrcTimer(instanceName);
+        sm = new TrcStateMachine<>(instanceName);
         motorIndex = 0;
     }   //CmdDriveMotorsTest
 
     //
-    // Implements the TrcRobot.RobotCommand interface.
+    // Implements the TrcCommand abstract methods.
     //
 
     /**
-     * This method starts the RobotCommand. It is called to set the state to start from the beginning. Typically,
-     * you will reset the state machine to the initial state and reset any timers used by the command.
+     * This method is called by start to set up the command to run from the beginning.
      */
     @Override
-    public void start()
+    protected void startCommand()
     {
+        motorIndex = 0;
         sm.start(State.START);
-    }   //start
+    }   //startCommand
 
     /**
-     * This method cancels the command if it is active.
+     * This method is called when the command is completed or canceled to stop it.
+     *
+     * @param completed specifies true if the command completed, false if it was canceled.
      */
     @Override
-    public void cancel()
+    protected void stopCommand(boolean completed)
     {
+        timer.cancel();
         stopAllWheels();
         sm.stop();
-    }   //cancel
+    }   //stopCommand
 
     /**
-     * This method checks if the current RobotCommand  is running.
-     *
-     * @return true if the command is running, false otherwise.
-     */
-    @Override
-    public boolean isActive()
-    {
-        return sm.isEnabled();
-    }   //isActive
-
-    /**
-     * This method must be called periodically by the caller to drive the command sequence forward.
+     * This method is called periodically on the main robot thread to run the command sequence.
      *
      * @param elapsedTime specifies the elapsed time in seconds since the start of the robot mode.
      * @return true if the command sequence is completed, false otherwise.
      */
     @Override
-    public boolean cmdPeriodic(double elapsedTime)
+    protected boolean runCmdTask(double elapsedTime)
     {
         State state = sm.checkReadyAndGetState();
 
@@ -173,16 +164,15 @@ public class CmdDriveMotorsTest implements TrcRobot.RobotCommand
 
                 case DONE:
                     //
-                    // We are done, stop all wheels.
+                    // We are done (stopCommand stops all wheels).
                     //
-                    stopAllWheels();
                     sm.stop();
                     break;
             }
         }
 
         return !sm.isEnabled();
-    }   //cmdPeriodic
+    }   //runCmdTask
 
     /**
      * This method stops all motors on the drive base.

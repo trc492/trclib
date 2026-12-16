@@ -32,6 +32,7 @@ import trclib.drivebase.TrcMecanumDrive;
 import trclib.driverio.TrcDashboard;
 import trclib.motor.TrcMotor;
 import trclib.robotcore.TrcBufferLogger;
+import trclib.robotcore.TrcCommand;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
 import trclib.robotcore.TrcRobot;
@@ -106,9 +107,8 @@ import trclib.timer.TrcTimer;
  * The results go to the trace log, and the recorded samples to a CSV file in the trace log folder.
  * Positions and velocities must be in inches (see Params.setWheelPosScale).
  */
-public class CmdDriveCharacterization implements TrcRobot.RobotCommand
+public class CmdDriveCharacterization extends TrcCommand
 {
-    private static final String moduleName = CmdDriveCharacterization.class.getSimpleName();
     public static final double DEF_RAMP_RATE            = 1.0;      //in volts per second
     public static final double DEF_STEP_VOLTAGE         = 7.0;      //in volts
     public static final double DEF_RUN_TIMEOUT          = 10.0;     //in seconds
@@ -504,22 +504,24 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
     }   //enum State
 
     private final TrcDashboard dashboard = TrcDashboard.getInstance();
-    private final TrcDbgTrace tracer = new TrcDbgTrace();
     private final TrcDriveBase driveBase;
-    private final Params params;
     private final TrcMotor[] wheelMotors;
-    // Converts what the drive motors' getPosition and getVelocity return into inches: Params.wheelPosScale, or 1.0
-    // if the motors already report inches.
-    private final double posScale;
     // The runs of all the tests, in order.
     private final Run[] runs;
     // The wheel positions in inches at the start of the current move (start offset or run), to measure how far the
     // wheels travelled (see markWheelPositions and getWheelTravel).
     private final double[] wheelStartPositions;
-    private final TrcBufferLogger logger;
+    private final TrcBufferLogger.Column[] logColumns;
     private final TrcEvent event;
     private final TrcTimer timer;
     private final TrcStateMachine<State> sm;
+    // Set by setParams (params is null until then). posScale converts what the drive motors' getPosition and
+    // getVelocity return into inches: Params.wheelPosScale, or 1.0 if the motors already report inches. The logger
+    // buffer is sized for the run timeout it was created for.
+    private Params params = null;
+    private double posScale = 1.0;
+    private TrcBufferLogger logger = null;
+    private double loggerRunTimeout = 0.0;
     private boolean restoreVelocityControl = false;
     private int runIndex = 0;
     private double batteryReadTime = 0.0;
@@ -546,17 +548,17 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
     private Double maxWheelVelocity = null;
 
     /**
-     * Constructor: Creates an instance of the object.
+     * Constructor: Creates an instance of the object. Call setParams before start. Create it once (e.g. at init) and
+     * call setParams again to run it with other parameters.
      *
+     * @param instanceName specifies the instance name.
      * @param driveBase specifies the drive base to characterize.
-     * @param params specifies the characterization parameters.
      */
-    public CmdDriveCharacterization(TrcDriveBase driveBase, Params params)
+    public CmdDriveCharacterization(String instanceName, TrcDriveBase driveBase)
     {
+        super(instanceName);
         this.driveBase = driveBase;
-        this.params = params;
         this.wheelMotors = driveBase.getMotors();
-        this.posScale = params.wheelPosScale != null? params.wheelPosScale: 1.0;
 
         // Tests in this order: Straight, Turn, then Strafe on mecanum only. Four runs per test, in this order:
         // quasistatic forward and backward, dynamic forward and backward.
@@ -573,8 +575,7 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
         }
         this.wheelStartPositions = new double[wheelMotors.length];
 
-        // The logger records a sample of these columns every IO loop, into a buffer big enough for all the runs, the
-        // start offset move and the two turns to a heading at their timeout, plus the rests.
+        // The logger (created by setParams) records a sample of these columns every IO loop.
         TrcBufferLogger.Column[] columns =
             new TrcBufferLogger.Column[FIELD_FIRST_WHEEL + FIELDS_PER_WHEEL*wheelMotors.length];
         columns[FIELD_RUN] = new TrcBufferLogger.Column("run", "%.0f", () -> sampleRun);
@@ -591,13 +592,51 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
             columns[field + 2] = new TrcBufferLogger.Column(
                 motor.getName() + ".vel", "%.2f", () -> motor.getVelocity()*posScale);
         }
-        this.logger = TrcBufferLogger.createByDuration(
-            moduleName, (runs.length + 3)*(params.runTimeout + REST_TIME) + 2.0*REST_TIME, columns);
+        this.logColumns = columns;
 
-        this.event = new TrcEvent(moduleName);
-        this.timer = new TrcTimer(moduleName);
-        this.sm = new TrcStateMachine<>(moduleName);
+        this.event = new TrcEvent(instanceName);
+        this.timer = new TrcTimer(instanceName);
+        this.sm = new TrcStateMachine<>(instanceName);
     }   //CmdDriveCharacterization
+
+    /**
+     * Constructor: Creates an instance of the object with the given parameters (see setParams).
+     *
+     * @param instanceName specifies the instance name.
+     * @param driveBase specifies the drive base to characterize.
+     * @param params specifies the characterization parameters.
+     */
+    public CmdDriveCharacterization(String instanceName, TrcDriveBase driveBase, Params params)
+    {
+        this(instanceName, driveBase);
+        setParams(params);
+    }   //CmdDriveCharacterization
+
+    /**
+     * This method sets the characterization parameters for the next start. Call it at init time where possible: when
+     * the run timeout changes, it allocates a new sample buffer.
+     *
+     * @param params specifies the characterization parameters.
+     * @throws IllegalStateException if the characterization is running.
+     */
+    public void setParams(Params params)
+    {
+        if (isActive())
+        {
+            throw new IllegalStateException(instanceName + ": can't change the parameters while running.");
+        }
+
+        this.params = params;
+        this.posScale = params.wheelPosScale != null? params.wheelPosScale: 1.0;
+        if (logger == null || params.runTimeout != loggerRunTimeout)
+        {
+            // A buffer big enough for all the runs, the start offset move and the two turns to a heading at their
+            // timeout, plus the rests.
+            logger = TrcBufferLogger.createByDuration(
+                instanceName, (runs.length + 3)*(params.runTimeout + REST_TIME) + 2.0*REST_TIME, logColumns);
+            loggerRunTimeout = params.runTimeout;
+        }
+    }   //setParams
 
     /**
      * This method returns the results in string form.
@@ -611,21 +650,28 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
     }   //toString
 
     //
-    // Implements the TrcRobot.RobotCommand interface.
+    // Implements the TrcCommand abstract methods.
     //
 
     /**
-     * This method starts the characterization from the beginning. It needs the battery voltage, so the platform
-     * must have registered it with TrcRobot.setBatteryVoltageSupplier.
+     * This method is called by start to set up the characterization to run from the beginning. It needs the battery
+     * voltage, so the platform must have registered it with TrcRobot.setBatteryVoltageSupplier.
+     *
+     * @throws IllegalStateException if setParams was not called, or the platform does not provide the battery
+     *         voltage.
      */
     @Override
-    public void start()
+    protected void startCommand()
     {
         Double voltage = TrcRobot.getBatteryVoltage();
 
-        if (voltage == null)
+        if (params == null)
         {
-            throw new IllegalStateException(moduleName + ": the platform does not provide the battery voltage.");
+            throw new IllegalStateException(instanceName + ": setParams must be called before start.");
+        }
+        else if (voltage == null)
+        {
+            throw new IllegalStateException(instanceName + ": the platform does not provide the battery voltage.");
         }
 
         batteryVoltage = voltage;
@@ -645,45 +691,37 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
         driveBase.stop();
         runIndex = 0;
         sampleRun = -1;
-        tracer.traceInfo(moduleName, "Start: params=(%s), runs=%s", params, Arrays.toString(runs));
+        tracer.traceInfo(instanceName, "Start: params=(%s), runs=%s", params, Arrays.toString(runs));
         logger.start();
         sm.start(State.START);
-    }   //start
+    }   //startCommand
 
     /**
-     * This method cancels the characterization. The samples are discarded.
+     * This method is called when the characterization is completed or canceled. When canceled, it stops the robot and
+     * discards the samples.
+     *
+     * @param completed specifies true if the command completed, false if it was canceled.
      */
     @Override
-    public void cancel()
+    protected void stopCommand(boolean completed)
     {
+        timer.cancel();
         if (sm.isEnabled())
         {
-            timer.cancel();
             stopDriving();
-            tracer.traceInfo(moduleName, "Canceled in %s.", sm.getState());
+            tracer.traceInfo(instanceName, "Canceled in %s.", sm.getState());
             sm.stop();
         }
-    }   //cancel
+    }   //stopCommand
 
     /**
-     * This method checks if the characterization is running.
+     * This method is called periodically on the main robot thread to run the characterization.
      *
-     * @return true if the characterization is running, false otherwise.
-     */
-    @Override
-    public boolean isActive()
-    {
-        return sm.isEnabled();
-    }   //isActive
-
-    /**
-     * This method is called periodically to run the characterization.
-     *
-     * @param elapsedTime specifies the elapsed time of the period in seconds.
+     * @param elapsedTime specifies the elapsed time in seconds since the start of the robot mode.
      * @return true if the characterization is done, false otherwise.
      */
     @Override
-    public boolean cmdPeriodic(double elapsedTime)
+    protected boolean runCmdTask(double elapsedTime)
     {
         double currTime = TrcTimer.getCurrentTime();
 
@@ -730,7 +768,7 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
                     {
                         driveBase.stop();
                         tracer.traceInfo(
-                            moduleName, "Start offset: %.1f of %.1f in in %.1f s.",
+                            instanceName, "Start offset: %.1f of %.1f in in %.1f s.",
                             offsetTravel, params.startOffset, currTime - startOffsetTime);
                         timer.set(REST_TIME, event);
                         sm.waitForEvents(State.START_RUN, event);
@@ -778,11 +816,11 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
                         if (travel < params.testDistance)
                         {
                             tracer.traceWarn(
-                                moduleName, "%s timed out after %.1f s at %.1f in.", run, runTime, travel);
+                                instanceName, "%s timed out after %.1f s at %.1f in.", run, runTime, travel);
                         }
                         else
                         {
-                            tracer.traceInfo(moduleName, "%s done: %.1f s.", run, runTime);
+                            tracer.traceInfo(instanceName, "%s done: %.1f s.", run, runTime);
                         }
 
                         // After a rest: turn the robot's side toward the clear line before the strafe test, turn it
@@ -835,13 +873,13 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
                         if (headingError*headingTurnDirection > 0.0)
                         {
                             tracer.traceWarn(
-                                moduleName, "Turn to heading %.1f timed out after %.1f s, %.1f deg short.",
+                                instanceName, "Turn to heading %.1f timed out after %.1f s, %.1f deg short.",
                                 targetHeading, turnTime, Math.abs(headingError));
                         }
                         else
                         {
                             tracer.traceInfo(
-                                moduleName, "Turned to heading %.1f in %.1f s.", targetHeading, turnTime);
+                                instanceName, "Turned to heading %.1f in %.1f s.", targetHeading, turnTime);
                         }
                         timer.set(REST_TIME, event);
                         sm.waitForEvents(runIndex < runs.length? State.START_RUN: State.FIT, event);
@@ -872,7 +910,7 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
         }
 
         return !sm.isEnabled();
-    }   //cmdPeriodic
+    }   //runCmdTask
 
     /**
      * This method drives the robot for a test with the given wheel power.
@@ -1156,7 +1194,7 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
         Fit straightFit = fits[TestType.Straight.ordinal()];
 
         tracer.traceInfo(
-            moduleName, "Battery: resting=%s V, min under load=%s V.",
+            instanceName, "Battery: resting=%s V, min under load=%s V.",
             formatVoltage(restingVoltage), formatVoltage(minLoadVoltage));
         for (TestType test: TestType.values())
         {
@@ -1167,18 +1205,18 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
                 continue;
             }
 
-            tracer.traceInfo(moduleName, "%s pooled: %s", test, testFit);
+            tracer.traceInfo(instanceName, "%s pooled: %s", test, testFit);
             checkFit(test.toString(), testFit);
             for (int w = 0; w < wheelMotors.length; w++)
             {
                 Fit wheelFit = wheelAccums[test.ordinal()][w].fit();
 
-                tracer.traceInfo(moduleName, "%s %s: %s", test, wheelMotors[w].getName(), wheelFit);
+                tracer.traceInfo(instanceName, "%s %s: %s", test, wheelMotors[w].getName(), wheelFit);
                 if (wheelFit != null &&
                     (differs(wheelFit.kS, testFit.kS) || differs(wheelFit.kV, testFit.kV)))
                 {
                     tracer.traceWarn(
-                        moduleName, "%s %s: kS or kV differs from the other wheels by more than %.0f%% " +
+                        instanceName, "%s %s: kS or kV differs from the other wheels by more than %.0f%% " +
                         "(check friction, bearings and gearbox).",
                         test, wheelMotors[w].getName(), MAX_GAIN_SPREAD*100.0);
                 }
@@ -1188,26 +1226,26 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
                 (differs(testFit.kS, straightFit.kS) || differs(testFit.kA, straightFit.kA)))
             {
                 tracer.traceWarn(
-                    moduleName, "%s kS or kA differs from Straight by more than %.0f%%: the load depends on the " +
+                    instanceName, "%s kS or kA differs from Straight by more than %.0f%%: the load depends on the " +
                     "motion, a blended feedforward may be needed.", test, MAX_GAIN_SPREAD*100.0);
             }
         }
 
-        tracer.traceInfo(moduleName, "Recommended (straight and turn pooled): %s", allFit);
+        tracer.traceInfo(instanceName, "Recommended (straight and turn pooled): %s", allFit);
         checkFit("Straight and turn", allFit);
         tracer.traceInfo(
-            moduleName, "kP=%s V per in/s (LQR: maxVelError=%.1f in/s, maxControlEffort=%.1f V, period=%.3f s).",
+            instanceName, "kP=%s V per in/s (LQR: maxVelError=%.1f in/s, maxControlEffort=%.1f V, period=%.3f s).",
             kP, params.maxVelError, params.maxControlEffort, params.controlPeriod);
-        tracer.traceInfo(moduleName, "Top straight wheel speed: %.1f in/s at %.2f V.", topSpeed, topSpeedBattery);
+        tracer.traceInfo(instanceName, "Top straight wheel speed: %.1f in/s at %.2f V.", topSpeed, topSpeedBattery);
         if (maxWheelVelocity != null)
         {
             tracer.traceInfo(
-                moduleName, "maxWheelVelocity=%.1f in/s (swap voltage %.2f V - sag %.2f V).",
+                instanceName, "maxWheelVelocity=%.1f in/s (swap voltage %.2f V - sag %.2f V).",
                 maxWheelVelocity, params.minBatteryVoltage, restingVoltage - minLoadVoltage);
         }
         else
         {
-            tracer.traceInfo(moduleName, "maxWheelVelocity not computed (needs minBatteryVoltage and a usable fit).");
+            tracer.traceInfo(instanceName, "maxWheelVelocity not computed (needs minBatteryVoltage and a usable fit).");
         }
     }   //report
 
@@ -1221,12 +1259,12 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
     {
         if (modelFit == null)
         {
-            tracer.traceWarn(moduleName, "%s: no fit (too few samples or no acceleration data).", name);
+            tracer.traceWarn(instanceName, "%s: no fit (too few samples or no acceleration data).", name);
         }
         else if (modelFit.rSquared < MIN_R_SQUARED || modelFit.kV <= 0.0 || modelFit.kA < 0.0)
         {
             tracer.traceWarn(
-                moduleName, "%s: poor fit (R2 < %.1f, kV <= 0 or kA < 0): check wheel directions and encoders.",
+                instanceName, "%s: poor fit (R2 < %.1f, kV <= 0 or kA < 0): check wheel directions and encoders.",
                 name, MIN_R_SQUARED);
         }
     }   //checkFit
@@ -1263,21 +1301,21 @@ public class CmdDriveCharacterization implements TrcRobot.RobotCommand
 
         if (traceLogName == null)
         {
-            tracer.traceWarn(moduleName, "Samples not saved: no trace log is open.");
+            tracer.traceWarn(instanceName, "Samples not saved: no trace log is open.");
         }
         else
         {
             String filePath =
                 new File(traceLogName).getParent() + File.separator + TrcTimer.getCurrentTimeString() + "_" +
-                moduleName + ".csv";
+                instanceName + ".csv";
 
             if (logger.dumpCsv(filePath))
             {
-                tracer.traceInfo(moduleName, "Samples written to %s, runs=%s", filePath, Arrays.toString(runs));
+                tracer.traceInfo(instanceName, "Samples written to %s, runs=%s", filePath, Arrays.toString(runs));
             }
             else
             {
-                tracer.traceWarn(moduleName, "Failed to write %s.", filePath);
+                tracer.traceWarn(instanceName, "Failed to write %s.", filePath);
             }
         }
     }   //writeCsv

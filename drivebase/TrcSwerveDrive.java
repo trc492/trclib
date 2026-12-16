@@ -224,7 +224,7 @@ public class TrcSwerveDrive extends TrcSimpleDrive
             swerveModules[MotorIndex.FrontLeft.value].setSteerAngle(angle, optimize);
             swerveModules[MotorIndex.FrontRight.value].setSteerAngle(angle, optimize);
             swerveModules[MotorIndex.BackLeft.value].setSteerAngle(angle, optimize);
-            swerveModules[MotorIndex.FrontRight.value].setSteerAngle(angle, optimize);
+            swerveModules[MotorIndex.BackRight.value].setSteerAngle(angle, optimize);
         }
     }   //setSteerAngle
 
