@@ -223,6 +223,10 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      */
     public static class BaseParams
     {
+        // Robot Dimensions.
+        public double robotWidth = 0.0, robotLength = 0.0;
+        public double wheelBaseWidth = 0.0, wheelBaseLength = 0.0;
+
         public DriveVelocityParams driveVelocityParams = null;
 
         public double drivePidTolerance = 0.0;
@@ -239,6 +243,25 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         public Double profiledMaxDriveVelocity = null;
         public Double profiledMaxDriveAcceleration = null;
         public Double profiledMaxDriveDeceleration = null;
+
+        /**
+         * This method sets basic robot info.
+         *
+         * @param robotWidth specifies robot width.
+         * @param robotLength specifies robot length.
+         * @param wheelBaseWidth specifies wheelbase width.
+         * @param wheelBaseLength specifies wheelbase length.
+         * @return this object for chaining.
+         */
+        public BaseParams setRobotInfo(
+            double robotWidth, double robotLength, double wheelBaseWidth, double wheelBaseLength)
+        {
+            this.robotWidth = robotWidth;
+            this.robotLength = robotLength;
+            this.wheelBaseWidth = wheelBaseWidth;
+            this.wheelBaseLength = wheelBaseLength;
+            return this;
+        }   //setRobotInfo
 
         /**
          * This method sets the drive wheel velocity control parameters. With them, the drive base commands each wheel
