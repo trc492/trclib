@@ -1748,18 +1748,21 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
     }   //setVideoOutput
 
     /**
-     * This method cycles to the next intermediate mat of the pipeline as the video output mat.
+     * This method cycles to the next non-empty intermediate mat of the pipeline as the video output mat. Empty mats
+     * (steps the pipeline doesn't use) are skipped. If all mats are empty (no frame processed yet), the video output
+     * doesn't change.
      */
     @Override
     public void setNextVideoOutput()
     {
-        intermediateStep = (intermediateStep + 1) % intermediateMats.length;
-        if (intermediateMats[intermediateStep] == null || intermediateMats[intermediateStep].empty())
+        for (int i = 1; i <= intermediateMats.length; i++)
         {
-            // This mat is empty, skip to the next mat.
-            // Warning: this assumes there is at least one non-empty mat in the array. If not, this will become a
-            // runaway recursion. (This shouldn't happen because Mat[0] should always be the input mat).
-            setNextVideoOutput();
+            int step = (intermediateStep + i) % intermediateMats.length;
+            if (intermediateMats[step] != null && !intermediateMats[step].empty())
+            {
+                intermediateStep = step;
+                break;
+            }
         }
     }   //setNextVideoOutput
 
