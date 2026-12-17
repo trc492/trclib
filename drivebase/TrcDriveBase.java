@@ -247,10 +247,10 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         /**
          * This method sets robot dimension info.
          *
-         * @param robotWidth specifies robot width.
-         * @param robotLength specifies robot length.
-         * @param wheelBaseWidth specifies wheelbase width.
-         * @param wheelBaseLength specifies wheelbase length.
+         * @param robotWidth specifies robot width in inches.
+         * @param robotLength specifies robot length in inches.
+         * @param wheelBaseWidth specifies wheelbase width in inches.
+         * @param wheelBaseLength specifies wheelbase length in inches.
          * @return this object for chaining.
          */
         public BaseParams setRobotDimensions(
