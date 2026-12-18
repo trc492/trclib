@@ -1,0 +1,979 @@
+/*
+ * Copyright (c) 2026 Titan Robotics Club (http://www.titanrobotics.com)
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+package trclib.command;
+
+import java.io.File;
+import java.util.Arrays;
+import java.util.Locale;
+
+import trclib.controller.TrcMotorModel;
+import trclib.controller.TrcMotorModel.Fit;
+import trclib.controller.TrcMotorModel.FitAccumulator;
+import trclib.controller.TrcMotorModel.PositionGains;
+import trclib.controller.TrcPidController;
+import trclib.dataprocessor.TrcUtil;
+import trclib.driverio.TrcDashboard;
+import trclib.motor.TrcMotor;
+import trclib.robotcore.TrcBufferLogger;
+import trclib.robotcore.TrcCommand;
+import trclib.robotcore.TrcDbgTrace;
+import trclib.robotcore.TrcRobot;
+import trclib.robotcore.TrcStateMachine;
+import trclib.robotcore.TrcWatchdogMgr;
+import trclib.timer.TrcTimer;
+
+/**
+ * This class implements a mechanism characterization command. It finds the control gains of a mechanism (e.g. a
+ * flywheel, a turret) by driving its motor with open-loop power and measuring how the mechanism responds. The motor's
+ * followers get the same power as in normal operation, so the result is for the whole mechanism with all its motors,
+ * and the gains are for the motor's own PID control.
+ * <p>
+ * The model (see TrcMotorModel): to move the mechanism at velocity v while accelerating at a, the motor needs
+ * u = kS*sign(v) + kV*v + kA*a. u is in volts (power times battery voltage), or in power for a motor whose power is a
+ * command to its own controller (e.g. a CR servo, see Params.setPowerModel). Velocity and acceleration are in the
+ * motor's scaled units (e.g. revolutions or degrees per second).
+ * </p>
+ * <p>
+ * Runs, in this order: quasistatic forward, quasistatic backward, dynamic forward, dynamic backward.
+ * <ul>
+ *   <li>Quasistatic run: the voltage starts at 0 and rises slowly (1 V per second). The mechanism speeds up so slowly
+ *       that acceleration is almost zero, so the voltage shows kS (where it starts to move) and kV (how the speed
+ *       grows with the voltage).</li>
+ *   <li>Dynamic run: the voltage jumps from 0 to a step voltage and stays there. The mechanism accelerates hard: that
+ *       shows kA.</li>
+ *   <li>Velocity mechanism (e.g. a flywheel): a quasistatic run ends at QUASISTATIC_MAX_VOLTAGE, a dynamic run when
+ *       the speed stops rising; the step voltage is DEF_STEP_VOLTAGE.</li>
+ *   <li>Position mechanism (e.g. a turret): the runs go between the ends of the given travel range. The command first
+ *       moves the mechanism slowly to the lower end; each run then goes to the other end, and stops early enough to
+ *       stop inside the range. The step voltage is worked out from the quasistatic runs so the step still has room
+ *       to accelerate, up to DEF_STEP_VOLTAGE. The motor's soft limits stay as a backstop.</li>
+ *   <li>Before each run, the mechanism comes to a stop (a flywheel may take seconds to coast down).</li>
+ * </ul>
+ * </p>
+ * <p>
+ * Position, velocity and power of the motor and the battery voltage are recorded at every IO loop. After the last
+ * run, the model is fitted (forward, backward and both together; both together is the recommended set) and the
+ * feedback gains are computed with LQR: the velocity PID kP for a velocity mechanism, the position PID kP and kD for a
+ * position mechanism. The results go to the trace log, and the samples to a CSV file in the trace log folder. With
+ * gains in volts, the PID needs voltage gain enabled (TrcMotor.PidParams.setVoltageGainEnabled).
+ * </p>
+ */
+public class CmdMechanismCharacterization extends TrcCommand
+{
+    public static final double DEF_STEP_VOLTAGE         = 7.0;      //in volts
+    public static final double DEF_RUN_TIMEOUT          = 12.0;     //in seconds
+    public static final double DEF_MAX_CONTROL_EFFORT   = 7.0;      //in volts
+    public static final double DEF_CONTROL_PERIOD       = 0.02;     //in seconds
+    // Quasistatic voltage ramp, and the voltage at which a velocity mechanism's quasistatic run ends.
+    private static final double RAMP_RATE               = 1.0;      //in volts per second
+    private static final double QUASISTATIC_MAX_VOLTAGE = 10.0;     //in volts
+    // Voltage of the slow move of a position mechanism to the lower end of its travel.
+    private static final double MOVE_TO_START_VOLTAGE   = 2.0;      //in volts
+    // Before a run, the mechanism rests at least REST_TIME and until its speed is below STILL_VELOCITY_RATIO of the
+    // top speed so far (at most STILL_TIMEOUT).
+    private static final double REST_TIME               = 1.0;      //in seconds
+    private static final double STILL_TIMEOUT           = 15.0;     //in seconds
+    private static final double STILL_VELOCITY_RATIO    = 0.02;
+    // A dynamic run of a velocity mechanism ends when the speed changed by less than this fraction over PLATEAU_TIME.
+    private static final double PLATEAU_TIME            = 0.5;      //in seconds
+    private static final double PLATEAU_RATIO           = 0.01;
+    // A position run stops when the travel left is less than the distance covered in STOP_TIME at the current speed
+    // plus STOP_MARGIN_RATIO of the travel range.
+    private static final double STOP_TIME               = 0.2;      //in seconds
+    private static final double STOP_MARGIN_RATIO       = 0.05;
+    // The step of a position mechanism should take at least this long to cross the travel at its steady speed.
+    private static final double DYNAMIC_MIN_TIME        = 1.0;      //in seconds
+    // Velocity LQR: a velocity error of this fraction of the top speed is considered large.
+    private static final double VEL_ERROR_RATIO         = 0.02;
+    // Position LQR without a PID tolerance: a position error of this fraction of the travel is considered large.
+    private static final double POS_ERROR_RATIO         = 0.01;
+    private static final double BATTERY_READ_INTERVAL   = 0.1;      //in seconds
+    // The fit skips the start of a dynamic run (the velocity reading lags the voltage jump) and samples where the
+    // mechanism is slower than MIN_VELOCITY_RATIO of its top speed.
+    private static final double STEP_SKIP_TIME          = 0.1;      //in seconds
+    private static final double ACCEL_HALF_WINDOW       = 0.05;     //in seconds
+    private static final double MIN_VELOCITY_RATIO      = 0.05;
+    private static final double MIN_R_SQUARED           = 0.9;
+    private static final double MAX_GAIN_SPREAD         = 0.2;
+    // Logger fields of a sample.
+    private static final int FIELD_RUN                  = 0;
+    private static final int FIELD_RUN_TIME             = 1;
+    private static final int FIELD_BATTERY              = 2;
+    private static final int FIELD_POWER                = 3;
+    private static final int FIELD_POS                  = 4;
+    private static final int FIELD_VEL                  = 5;
+
+    /**
+     * This enum specifies how the mechanism is controlled.
+     */
+    public enum MechanismType
+    {
+        Velocity,
+        Position
+    }   //enum MechanismType
+
+    /**
+     * This class contains the characterization parameters. Create it with forVelocity or forPosition.
+     */
+    public static class Params
+    {
+        public final MechanismType mechanismType;
+        public final double lowerPos;
+        public final double upperPos;
+        public boolean powerModel = false;
+        public double maxPower = 1.0;
+        public double runTimeout = DEF_RUN_TIMEOUT;
+        public Double maxPosError = null;
+        public double maxControlEffort = DEF_MAX_CONTROL_EFFORT;
+        public double controlPeriod = DEF_CONTROL_PERIOD;
+
+        /**
+         * Constructor: Creates an instance of the object.
+         *
+         * @param mechanismType specifies the mechanism type.
+         * @param lowerPos specifies the lower end of the travel range (position mechanism only).
+         * @param upperPos specifies the upper end of the travel range (position mechanism only).
+         */
+        private Params(MechanismType mechanismType, double lowerPos, double upperPos)
+        {
+            this.mechanismType = mechanismType;
+            this.lowerPos = lowerPos;
+            this.upperPos = upperPos;
+        }   //Params
+
+        /**
+         * This method creates the parameters of a velocity mechanism (e.g. a flywheel). It must be free to spin in
+         * both directions.
+         *
+         * @return parameters.
+         */
+        public static Params forVelocity()
+        {
+            return new Params(MechanismType.Velocity, 0.0, 0.0);
+        }   //forVelocity
+
+        /**
+         * This method creates the parameters of a position mechanism (e.g. a turret). The runs stay within the travel
+         * range, usually the soft limits of the mechanism.
+         *
+         * @param lowerPos specifies the lower end of the travel range in the motor's scaled units.
+         * @param upperPos specifies the upper end of the travel range in the motor's scaled units.
+         * @return parameters.
+         * @throws IllegalArgumentException if lowerPos is not less than upperPos.
+         */
+        public static Params forPosition(double lowerPos, double upperPos)
+        {
+            if (lowerPos >= upperPos)
+            {
+                throw new IllegalArgumentException("lowerPos must be less than upperPos.");
+            }
+
+            return new Params(MechanismType.Position, lowerPos, upperPos);
+        }   //forPosition
+
+        /**
+         * This method returns the parameters in string form.
+         *
+         * @return parameters in string form.
+         */
+        @Override
+        public String toString()
+        {
+            return String.format(
+                Locale.US,
+                "type=%s, range=[%.2f, %.2f], powerModel=%s, maxPower=%.2f, runTimeout=%.1f, maxPosError=%s, " +
+                "maxControlEffort=%.1f, controlPeriod=%.3f",
+                mechanismType, lowerPos, upperPos, powerModel, maxPower, runTimeout, maxPosError, maxControlEffort,
+                controlPeriod);
+        }   //toString
+
+        /**
+         * This method sets whether the motor's power is a command to its own controller (e.g. a CR servo, whose
+         * electronics run it from a regulated supply) rather than a voltage. The fit then uses power in place of
+         * volts, the gains come out in power units, and the PID must not use voltage gain.
+         *
+         * @param powerModel specifies true if the power is not a voltage, false otherwise.
+         * @return this object for chaining.
+         */
+        public Params setPowerModel(boolean powerModel)
+        {
+            this.powerModel = powerModel;
+            return this;
+        }   //setPowerModel
+
+        /**
+         * This method sets the maximum power the test applies, for a mechanism that must not run at full power
+         * (e.g. a turret with a power limit). A velocity mechanism's quasistatic run ends when it reaches it.
+         *
+         * @param maxPower specifies the maximum power (range 0.0 to 1.0).
+         * @return this object for chaining.
+         */
+        public Params setMaxPower(double maxPower)
+        {
+            this.maxPower = maxPower;
+            return this;
+        }   //setMaxPower
+
+        /**
+         * This method sets the run timeout: a run that hasn't ended by then is stopped.
+         *
+         * @param runTimeout specifies the run timeout in seconds.
+         * @return this object for chaining.
+         */
+        public Params setRunTimeout(double runTimeout)
+        {
+            this.runTimeout = runTimeout;
+            return this;
+        }   //setRunTimeout
+
+        /**
+         * This method sets the LQR parameters (see TrcMotorModel.velocityKp and positionGains).
+         *
+         * @param maxPosError specifies the position error considered large in scaled units, null for the motor's
+         *        position PID tolerance (position mechanism only).
+         * @param maxControlEffort specifies the correction considered large in volts (DEF_MAX_CONTROL_EFFORT).
+         * @param controlPeriod specifies the control loop period in seconds (DEF_CONTROL_PERIOD).
+         * @return this object for chaining.
+         */
+        public Params setLqrParams(Double maxPosError, double maxControlEffort, double controlPeriod)
+        {
+            this.maxPosError = maxPosError;
+            this.maxControlEffort = maxControlEffort;
+            this.controlPeriod = controlPeriod;
+            return this;
+        }   //setLqrParams
+
+    }   //class Params
+
+    /**
+     * This class describes a run: quasistatic or dynamic, and the direction.
+     */
+    private static class Run
+    {
+        final boolean dynamic;
+        final double direction;
+
+        /**
+         * Constructor: Creates an instance of the object.
+         *
+         * @param dynamic specifies true for a voltage step, false for a voltage ramp.
+         * @param direction specifies 1.0 for forward, -1.0 for backward.
+         */
+        Run(boolean dynamic, double direction)
+        {
+            this.dynamic = dynamic;
+            this.direction = direction;
+        }   //Run
+
+        /**
+         * This method returns the run in string form.
+         *
+         * @return run in string form.
+         */
+        @Override
+        public String toString()
+        {
+            return (dynamic? "Dynamic": "Quasistatic") + (direction > 0.0? "+": "-");
+        }   //toString
+
+    }   //class Run
+
+    private enum State
+    {
+        START,          //Move a position mechanism to the lower end, else rest before the first run.
+        MOVE_TO_START,  //Move slowly to the lower end of the travel, then rest.
+        REST,           //Wait until the mechanism has stopped, then go on to nextState.
+        START_RUN,      //Start a run.
+        RUN,            //Drive the run until it ends, then rest.
+        FIT             //Stop recording, fit the model, write the results and finish.
+    }   //enum State
+
+    private static final Run[] runs =
+        {new Run(false, 1.0), new Run(false, -1.0), new Run(true, 1.0), new Run(true, -1.0)};
+    private final TrcDashboard dashboard = TrcDashboard.getInstance();
+    private final TrcMotor motor;
+    private final TrcBufferLogger.Column[] logColumns;
+    private final TrcStateMachine<State> sm;
+    private Params params = null;
+    private TrcBufferLogger logger = null;
+    private double loggerRunTimeout = 0.0;
+    private int runIndex = 0;
+    private State nextState = null;
+    private double stateStartTime = 0.0;
+    private double batteryReadTime = 0.0;
+    private double stepVoltage = DEF_STEP_VOLTAGE;
+    private double topSpeed = 0.0;
+    private double plateauTime = 0.0;
+    private double plateauSpeed = 0.0;
+    private Double restingVoltage = null;
+    // Sums for a straight line fit of u = kS + kV*speed over the quasistatic runs, to size the position step.
+    private int quasiCount = 0;
+    private double quasiSumV = 0.0;
+    private double quasiSumU = 0.0;
+    private double quasiSumVV = 0.0;
+    private double quasiSumVU = 0.0;
+    // Read by the logger on the IO thread. sampleRun is the index of the run being driven, -1 between runs.
+    private volatile int sampleRun = -1;
+    private volatile double runStartTime = 0.0;
+    private volatile double batteryVoltage = 0.0;
+    // Results.
+    private Fit fit = null;
+    private Double velocityKp = null;
+    private PositionGains positionGains = null;
+
+    /**
+     * Constructor: Creates an instance of the object. Call setParams before start. Create it once (e.g. at init) and
+     * call setParams again to run it with other parameters.
+     *
+     * @param instanceName specifies the instance name.
+     * @param motor specifies the motor of the mechanism to characterize (the one its followers follow, if any).
+     */
+    public CmdMechanismCharacterization(String instanceName, TrcMotor motor)
+    {
+        super(instanceName);
+        this.motor = motor;
+
+        TrcBufferLogger.Column[] columns = new TrcBufferLogger.Column[FIELD_VEL + 1];
+        columns[FIELD_RUN] = new TrcBufferLogger.Column("run", "%.0f", () -> sampleRun);
+        columns[FIELD_RUN_TIME] = new TrcBufferLogger.Column(
+            "runTime", "%.3f", () -> TrcTimer.getCurrentTime() - runStartTime);
+        columns[FIELD_BATTERY] = new TrcBufferLogger.Column("battery", "%.2f", () -> batteryVoltage);
+        columns[FIELD_POWER] = new TrcBufferLogger.Column(motor.getName() + ".power", "%.3f", motor::getPower);
+        columns[FIELD_POS] = new TrcBufferLogger.Column(motor.getName() + ".pos", "%.3f", motor::getPosition);
+        columns[FIELD_VEL] = new TrcBufferLogger.Column(motor.getName() + ".vel", "%.3f", motor::getVelocity);
+        this.logColumns = columns;
+        this.sm = new TrcStateMachine<>(instanceName);
+    }   //CmdMechanismCharacterization
+
+    /**
+     * This method sets the characterization parameters for the next start. Call it at init time where possible: when
+     * the run timeout changes, it allocates a new sample buffer.
+     *
+     * @param params specifies the characterization parameters.
+     * @throws IllegalStateException if the characterization is running.
+     */
+    public void setParams(Params params)
+    {
+        if (isActive())
+        {
+            throw new IllegalStateException(instanceName + ": can't change the parameters while running.");
+        }
+
+        this.params = params;
+        if (logger == null || params.runTimeout != loggerRunTimeout)
+        {
+            // A buffer big enough for all the runs and the move to the start at their timeout, plus the rests.
+            logger = TrcBufferLogger.createByDuration(
+                instanceName, (runs.length + 1)*(params.runTimeout + STILL_TIMEOUT), logColumns);
+            loggerRunTimeout = params.runTimeout;
+        }
+    }   //setParams
+
+    /**
+     * This method returns the results in string form.
+     *
+     * @return results in string form.
+     */
+    @Override
+    public String toString()
+    {
+        return "fit=(" + fit + "), velocityKp=" + velocityKp + ", positionGains=(" + positionGains + ")";
+    }   //toString
+
+    //
+    // Implements the TrcCommand abstract methods.
+    //
+
+    /**
+     * This method is called by start to set up the characterization to run from the beginning. It needs the battery
+     * voltage, so the platform must have registered it with TrcRobot.setBatteryVoltageSupplier.
+     *
+     * @throws IllegalStateException if setParams was not called, or the platform does not provide the battery
+     *         voltage.
+     */
+    @Override
+    protected void startCommand()
+    {
+        Double voltage = TrcRobot.getBatteryVoltage();
+
+        if (params == null)
+        {
+            throw new IllegalStateException(instanceName + ": setParams must be called before start.");
+        }
+        else if (voltage == null)
+        {
+            throw new IllegalStateException(instanceName + ": the platform does not provide the battery voltage.");
+        }
+
+        batteryVoltage = voltage;
+        batteryReadTime = TrcTimer.getCurrentTime();
+        restingVoltage = null;
+        fit = null;
+        velocityKp = null;
+        positionGains = null;
+        stepVoltage = DEF_STEP_VOLTAGE;
+        topSpeed = 0.0;
+        quasiCount = 0;
+        quasiSumV = quasiSumU = quasiSumVV = quasiSumVU = 0.0;
+        // The test drives the motor by power: stop any PID control first.
+        motor.cancel();
+        runIndex = 0;
+        sampleRun = -1;
+        tracer.traceInfo(instanceName, "Start: motor=%s, params=(%s)", motor.getName(), params);
+        logger.start();
+        sm.start(State.START);
+    }   //startCommand
+
+    /**
+     * This method is called when the characterization is completed or canceled. When canceled, it stops the motor and
+     * discards the samples.
+     *
+     * @param completed specifies true if the command completed, false if it was canceled.
+     */
+    @Override
+    protected void stopCommand(boolean completed)
+    {
+        if (sm.isEnabled())
+        {
+            stopMotor();
+            tracer.traceInfo(instanceName, "Canceled in %s.", sm.getState());
+            sm.stop();
+        }
+    }   //stopCommand
+
+    /**
+     * This method is called periodically on the main robot thread to run the characterization.
+     *
+     * @param elapsedTime specifies the elapsed time in seconds since the start of the robot mode.
+     * @return true if the characterization is done, false otherwise.
+     */
+    @Override
+    protected boolean runCmdTask(double elapsedTime)
+    {
+        double currTime = TrcTimer.getCurrentTime();
+
+        if (sm.isEnabled() && currTime - batteryReadTime >= BATTERY_READ_INTERVAL)
+        {
+            Double voltage = TrcRobot.getBatteryVoltage();
+            // Keep the last reading if this one is missing or dead (e.g. 0 V would blow up the division).
+            if (voltage != null && voltage > 1.0) batteryVoltage = voltage;
+            batteryReadTime = currTime;
+        }
+
+        State state = sm.checkReadyAndGetState();
+
+        if (state != null)
+        {
+            double position = motor.getPosition();
+            double velocity = motor.getVelocity();
+
+            switch (state)
+            {
+                case START:
+                    if (params.mechanismType == MechanismType.Position && position > params.lowerPos + getStopMargin())
+                    {
+                        stateStartTime = currTime;
+                        sm.setState(State.MOVE_TO_START);
+                    }
+                    else
+                    {
+                        rest(currTime, State.START_RUN);
+                    }
+                    break;
+
+                case MOVE_TO_START:
+                    // Move slowly down to the lower end of the travel (or until the run timeout), then rest.
+                    if (position <= params.lowerPos + getStopMargin() || currTime - stateStartTime >= params.runTimeout)
+                    {
+                        motor.setPower(0.0);
+                        tracer.traceInfo(
+                            instanceName, "Moved to start: pos=%.2f in %.1f s.", position, currTime - stateStartTime);
+                        rest(currTime, State.START_RUN);
+                    }
+                    else
+                    {
+                        motor.setPower(-toPower(MOVE_TO_START_VOLTAGE));
+                    }
+                    break;
+
+                case REST:
+                    // Rest at least REST_TIME and until the mechanism has stopped (at most STILL_TIMEOUT). Before the
+                    // first run there is no top speed yet: REST_TIME only.
+                    double restTime = currTime - stateStartTime;
+                    if (restTime >= REST_TIME &&
+                        (topSpeed == 0.0 || Math.abs(velocity) <= STILL_VELOCITY_RATIO*topSpeed ||
+                         restTime >= STILL_TIMEOUT))
+                    {
+                        if (restTime >= STILL_TIMEOUT)
+                        {
+                            tracer.traceWarn(
+                                instanceName, "Still moving after %.1f s (vel=%.2f).", restTime, velocity);
+                        }
+                        sm.setState(nextState);
+                    }
+                    break;
+
+                case START_RUN:
+                    if (restingVoltage == null)
+                    {
+                        restingVoltage = batteryVoltage;
+                    }
+
+                    if (runs[runIndex].dynamic && params.mechanismType == MechanismType.Position)
+                    {
+                        stepVoltage = computePositionStepVoltage();
+                    }
+                    runStartTime = currTime;
+                    plateauTime = currTime;
+                    plateauSpeed = 0.0;
+                    sampleRun = runIndex;
+                    sm.setState(State.RUN);
+                    //
+                    // Intentionally falling through to RUN.
+                    //
+                case RUN:
+                    Run run = runs[runIndex];
+                    double runTime = currTime - runStartTime;
+                    double voltage = run.dynamic? stepVoltage: RAMP_RATE*runTime;
+                    double speed = Math.abs(velocity);
+                    boolean done;
+
+                    motor.setPower(toPower(voltage)*run.direction);
+                    topSpeed = Math.max(topSpeed, speed);
+                    if (!run.dynamic && speed > 0.0)
+                    {
+                        addQuasistaticSample(speed, Math.abs(motor.getPower())*getUScale());
+                    }
+
+                    if (params.mechanismType == MechanismType.Position)
+                    {
+                        // Stop early enough to stop inside the travel range.
+                        double travelLeft =
+                            run.direction > 0.0? params.upperPos - position: position - params.lowerPos;
+                        done = travelLeft <= speed*STOP_TIME + getStopMargin();
+                    }
+                    else if (run.dynamic)
+                    {
+                        // The speed has stopped rising.
+                        done = false;
+                        if (currTime - plateauTime >= PLATEAU_TIME)
+                        {
+                            done = speed > 0.0 && Math.abs(speed - plateauSpeed) <= PLATEAU_RATIO*speed;
+                            plateauSpeed = speed;
+                            plateauTime = currTime;
+                        }
+                    }
+                    else
+                    {
+                        done = voltage >= QUASISTATIC_MAX_VOLTAGE || toPower(voltage) >= params.maxPower;
+                    }
+
+                    if (done || runTime >= params.runTimeout)
+                    {
+                        motor.setPower(0.0);
+                        sampleRun = -1;
+                        if (done)
+                        {
+                            tracer.traceInfo(
+                                instanceName, "%s done: %.1f s, pos=%.2f, speed=%.2f.", run, runTime, position, speed);
+                        }
+                        else
+                        {
+                            tracer.traceWarn(
+                                instanceName, "%s timed out after %.1f s (pos=%.2f, speed=%.2f).",
+                                run, runTime, position, speed);
+                        }
+                        rest(currTime, ++runIndex < runs.length? State.START_RUN: State.FIT);
+                    }
+                    break;
+
+                case FIT:
+                default:
+                    // The mechanism has stopped: fit the model, write the results to the trace log and the samples to
+                    // a CSV file, and finish. Writing the CSV file can hold up the loop for a second or two, which is
+                    // fine here since nothing is moving. The watchdog of this thread is paused meanwhile, and the
+                    // heartbeat sent afterwards resumes it.
+                    TrcWatchdogMgr.Watchdog watchdog = TrcWatchdogMgr.getWatchdog();
+
+                    stopMotor();
+                    if (watchdog != null) watchdog.pauseWatch();
+                    fitAndReport();
+                    if (watchdog != null) watchdog.sendHeartBeat();
+                    sm.stop();
+                    break;
+            }
+        }
+
+        return !sm.isEnabled();
+    }   //runCmdTask
+
+    /**
+     * This method starts a rest: the mechanism stops and the state machine waits in REST before going on.
+     *
+     * @param currTime specifies the current time in seconds.
+     * @param next specifies the state after the rest.
+     */
+    private void rest(double currTime, State next)
+    {
+        stateStartTime = currTime;
+        nextState = next;
+        sm.setState(State.REST);
+    }   //rest
+
+    /**
+     * This method returns the scale from motor power to the model's u: the battery voltage, or 1.0 with the power
+     * model.
+     *
+     * @return power to u scale.
+     */
+    private double getUScale()
+    {
+        return params.powerModel? 1.0: batteryVoltage;
+    }   //getUScale
+
+    /**
+     * This method converts a voltage to motor power. With the power model, the voltage is taken relative to the
+     * nominal battery voltage (e.g. 7 V is 7/12 power).
+     *
+     * @param voltage specifies the voltage in volts.
+     * @return motor power (range 0.0 to Params.maxPower).
+     */
+    private double toPower(double voltage)
+    {
+        return TrcUtil.clipRange(
+            voltage/(params.powerModel? TrcPidController.DEF_NOMINAL_VOLTAGE: batteryVoltage), 0.0, params.maxPower);
+    }   //toPower
+
+    /**
+     * This method converts a voltage to the model's u units: volts, or power relative to the nominal battery voltage
+     * with the power model.
+     *
+     * @param voltage specifies the voltage in volts.
+     * @return voltage in u units.
+     */
+    private double toU(double voltage)
+    {
+        return params.powerModel? voltage/TrcPidController.DEF_NOMINAL_VOLTAGE: voltage;
+    }   //toU
+
+    /**
+     * This method returns the stop margin of a position mechanism: STOP_MARGIN_RATIO of the travel range.
+     *
+     * @return stop margin in scaled units.
+     */
+    private double getStopMargin()
+    {
+        return STOP_MARGIN_RATIO*(params.upperPos - params.lowerPos);
+    }   //getStopMargin
+
+    /**
+     * This method adds a quasistatic sample to the straight line fit of u = kS + kV*speed.
+     *
+     * @param speed specifies the speed (absolute velocity).
+     * @param u specifies the applied u (absolute).
+     */
+    private void addQuasistaticSample(double speed, double u)
+    {
+        quasiCount++;
+        quasiSumV += speed;
+        quasiSumU += u;
+        quasiSumVV += speed*speed;
+        quasiSumVU += speed*u;
+    }   //addQuasistaticSample
+
+    /**
+     * This method works out the step voltage of a position mechanism from the quasistatic runs: the voltage whose
+     * steady speed takes DYNAMIC_MIN_TIME to cross the usable travel, so the step still has room to accelerate, up to
+     * DEF_STEP_VOLTAGE.
+     *
+     * @return step voltage in volts.
+     */
+    private double computePositionStepVoltage()
+    {
+        double denominator = quasiCount*quasiSumVV - quasiSumV*quasiSumV;
+        double stepVolts = DEF_STEP_VOLTAGE/2.0;
+
+        if (quasiCount >= 2 && denominator > 0.0)
+        {
+            double kV = (quasiCount*quasiSumVU - quasiSumV*quasiSumU)/denominator;
+            double kS = (quasiSumU - kV*quasiSumV)/quasiCount;
+            double travel = params.upperPos - params.lowerPos - 2.0*getStopMargin();
+
+            if (kV > 0.0)
+            {
+                // kS and kV are in u units: convert the voltage back to volts.
+                double stepU = Math.max(kS, 0.0) + kV*travel/DYNAMIC_MIN_TIME;
+                stepVolts = params.powerModel? stepU*TrcPidController.DEF_NOMINAL_VOLTAGE: stepU;
+            }
+        }
+        stepVolts = Math.min(stepVolts, DEF_STEP_VOLTAGE);
+        tracer.traceInfo(instanceName, "Position step voltage: %.2f V.", stepVolts);
+
+        return stepVolts;
+    }   //computePositionStepVoltage
+
+    /**
+     * This method stops the motor and the recording.
+     */
+    private void stopMotor()
+    {
+        motor.setPower(0.0);
+        sampleRun = -1;
+        logger.stop();
+    }   //stopMotor
+
+    /**
+     * This method fits the model to the recorded samples, computes the feedback gains, writes the results to the
+     * trace log and the samples to a CSV file.
+     */
+    private void fitAndReport()
+    {
+        FitAccumulator fwdAccum = new FitAccumulator();
+        FitAccumulator revAccum = new FitAccumulator();
+        FitAccumulator allAccum = new FitAccumulator();
+        double maxSpeed = 0.0;
+
+        // Pass 1: top speed over the runs, for the low velocity threshold.
+        for (int i = 0; i < logger.getSampleCount(); i++)
+        {
+            if (logger.getField(i, FIELD_RUN) >= 0)
+            {
+                maxSpeed = Math.max(maxSpeed, Math.abs(logger.getField(i, FIELD_VEL)));
+            }
+        }
+        // Pass 2: add each usable sample to the fits (see TrcMotorModel.forEachWindowedSample for the acceleration).
+        final double minSpeed = MIN_VELOCITY_RATIO*maxSpeed;
+        TrcMotorModel.forEachWindowedSample(
+            logger, FIELD_RUN, ACCEL_HALF_WINDOW,
+            (i, lo, hi) ->
+            {
+                Run run = runs[(int) logger.getField(i, FIELD_RUN)];
+                double power = logger.getField(i, FIELD_POWER);
+                double velocity = logger.getField(i, FIELD_VEL);
+
+                if (run.dynamic && logger.getField(i, FIELD_RUN_TIME) < STEP_SKIP_TIME ||
+                    power == 0.0 || Math.abs(velocity) < minSpeed)
+                {
+                    return;
+                }
+
+                double acceleration =
+                    (logger.getField(hi, FIELD_VEL) - logger.getField(lo, FIELD_VEL))/
+                    (logger.getTimestamp(hi) - logger.getTimestamp(lo));
+                double u = params.powerModel? power: power*logger.getField(i, FIELD_BATTERY);
+
+                (run.direction > 0.0? fwdAccum: revAccum).add(velocity, acceleration, u);
+                allAccum.add(velocity, acceleration, u);
+            });
+
+        Fit fwdFit = fwdAccum.fit();
+        Fit revFit = revAccum.fit();
+        double effort = toU(params.maxControlEffort);
+        fit = allAccum.fit();
+        if (params.mechanismType == MechanismType.Velocity)
+        {
+            velocityKp = TrcMotorModel.velocityKp(fit, VEL_ERROR_RATIO*maxSpeed, effort, params.controlPeriod);
+        }
+        else
+        {
+            positionGains = TrcMotorModel.positionGains(
+                fit, getMaxPosError(), maxSpeed, effort, params.controlPeriod);
+        }
+
+        report(fwdFit, revFit, maxSpeed);
+        writeCsv();
+    }   //fitAndReport
+
+    /**
+     * This method returns the position error considered large for the position LQR: Params.maxPosError, else the
+     * motor's position PID tolerance, else POS_ERROR_RATIO of the travel range.
+     *
+     * @return max position error in scaled units.
+     */
+    private double getMaxPosError()
+    {
+        TrcMotor.PidParams pidParams = motor.getPositionPidParameters();
+
+        return params.maxPosError != null? params.maxPosError:
+               pidParams != null && pidParams.pidTolerance > 0.0? pidParams.pidTolerance:
+               POS_ERROR_RATIO*(params.upperPos - params.lowerPos);
+    }   //getMaxPosError
+
+    /**
+     * This method writes the results to the trace log, with warnings for poor fits and for directions whose gains
+     * differ.
+     *
+     * @param fwdFit specifies the fit of the forward runs.
+     * @param revFit specifies the fit of the backward runs.
+     * @param maxSpeed specifies the top speed over the runs.
+     */
+    private void report(Fit fwdFit, Fit revFit, double maxSpeed)
+    {
+        String unit = params.powerModel? "power": "V";
+
+        tracer.traceInfo(
+            instanceName, "Battery resting=%s V, top speed=%.2f, u in %s.",
+            restingVoltage != null? String.format(Locale.US, "%.2f", restingVoltage): "n/a", maxSpeed, unit);
+        tracer.traceInfo(instanceName, "Forward: %s", fwdFit);
+        tracer.traceInfo(instanceName, "Backward: %s", revFit);
+        if (fwdFit != null && revFit != null && (differs(fwdFit.kS, revFit.kS) || differs(fwdFit.kV, revFit.kV)))
+        {
+            tracer.traceWarn(
+                instanceName, "Forward and backward kS or kV differ by more than %.0f%% (check friction, gravity, " +
+                "binding in one direction).", MAX_GAIN_SPREAD*100.0);
+        }
+        tracer.traceInfo(instanceName, "Recommended (both directions): %s", fit);
+        if (fit == null)
+        {
+            tracer.traceWarn(instanceName, "No fit (too few samples or no acceleration data).");
+        }
+        else if (fit.rSquared < MIN_R_SQUARED || fit.kV <= 0.0 || fit.kA < 0.0)
+        {
+            tracer.traceWarn(
+                instanceName, "Poor fit (R2 < %.1f, kV <= 0 or kA < 0): check the motor direction, the encoder, " +
+                "backlash and binding.", MIN_R_SQUARED);
+        }
+
+        if (params.mechanismType == MechanismType.Velocity)
+        {
+            tracer.traceInfo(
+                instanceName, "Velocity kP=%s %s per unit/s (LQR: maxVelError=%.2f, maxControlEffort=%.2f %s).",
+                velocityKp, unit, VEL_ERROR_RATIO*maxSpeed, toU(params.maxControlEffort), unit);
+        }
+        else
+        {
+            tracer.traceInfo(
+                instanceName, "Position gains (%s per unit): %s (LQR: maxPosError=%.2f, maxVelError=%.2f, " +
+                "maxControlEffort=%.2f %s).",
+                unit, positionGains, getMaxPosError(), maxSpeed, toU(params.maxControlEffort), unit);
+        }
+        tracer.traceInfo(
+            instanceName, "Use with PidParams.setVoltageGainEnabled(%s).", params.powerModel? "false": "true");
+    }   //report
+
+    /**
+     * This method checks if a value differs from a reference by more than MAX_GAIN_SPREAD.
+     *
+     * @param value specifies the value.
+     * @param reference specifies the reference.
+     * @return true if it differs by more than MAX_GAIN_SPREAD, false otherwise.
+     */
+    private static boolean differs(double value, double reference)
+    {
+        return Math.abs(value - reference) > MAX_GAIN_SPREAD*Math.abs(reference);
+    }   //differs
+
+    /**
+     * This method writes the samples to a CSV file in the trace log folder.
+     */
+    private void writeCsv()
+    {
+        String traceLogName = TrcDbgTrace.getTraceLogName();
+
+        if (traceLogName == null)
+        {
+            tracer.traceWarn(instanceName, "Samples not saved: no trace log is open.");
+        }
+        else
+        {
+            String filePath =
+                new File(traceLogName).getParent() + File.separator + TrcTimer.getCurrentTimeString() + "_" +
+                instanceName + ".csv";
+
+            if (logger.dumpCsv(filePath))
+            {
+                tracer.traceInfo(instanceName, "Samples written to %s, runs=%s", filePath, Arrays.toString(runs));
+            }
+            else
+            {
+                tracer.traceWarn(instanceName, "Failed to write %s.", filePath);
+            }
+        }
+    }   //writeCsv
+
+    /**
+     * This method displays the characterization status on the dashboard (3 lines).
+     *
+     * @param lineNum specifies the first dashboard line to use.
+     * @return next available dashboard line.
+     */
+    public int displayStatus(int lineNum)
+    {
+        dashboard.displayPrintf(
+            lineNum++, "MotorChar: %s %s, battery=%.2f V", sm.isEnabled()? sm.getState(): "Stopped",
+            runIndex < runs.length? (runIndex + 1) + "/" + runs.length + " " + runs[runIndex]: "", batteryVoltage);
+        dashboard.displayPrintf(
+            lineNum++, "Fit: %s", fit != null?
+                String.format(Locale.US, "kS=%.4f kV=%.5f kA=%.5f R2=%.3f", fit.kS, fit.kV, fit.kA, fit.rSquared):
+                "n/a");
+        dashboard.displayPrintf(
+            lineNum++, "Gains: %s",
+            velocityKp != null? String.format(Locale.US, "kP=%.5f", velocityKp):
+            positionGains != null? positionGains.toString(): "n/a");
+
+        return lineNum;
+    }   //displayStatus
+
+    /**
+     * This method returns the model fit of both directions, the recommended feedforward gains.
+     *
+     * @return fit, null if not available.
+     */
+    public Fit getFit()
+    {
+        return fit;
+    }   //getFit
+
+    /**
+     * This method checks if the last characterization gave a result good enough to try: a fit with R2 of at least
+     * MIN_R_SQUARED, kV > 0, kA >= 0, and the feedback gains.
+     *
+     * @return true if the result is usable, false otherwise (also while running or after a cancel).
+     */
+    public boolean hasUsableResult()
+    {
+        return fit != null && fit.rSquared >= MIN_R_SQUARED && fit.kV > 0.0 && fit.kA >= 0.0 &&
+               (velocityKp != null || positionGains != null);
+    }   //hasUsableResult
+
+    /**
+     * This method returns the velocity PID kP computed with LQR (velocity mechanism).
+     *
+     * @return kP in volts (or power) per unit per second, null if not available.
+     */
+    public Double getVelocityKp()
+    {
+        return velocityKp;
+    }   //getVelocityKp
+
+    /**
+     * This method returns the position PID kP and kD computed with LQR (position mechanism).
+     *
+     * @return position gains, null if not available.
+     */
+    public PositionGains getPositionGains()
+    {
+        return positionGains;
+    }   //getPositionGains
+
+}   //class CmdMechanismCharacterization

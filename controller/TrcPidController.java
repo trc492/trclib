@@ -39,7 +39,9 @@ import trclib.timer.TrcTimer;
  * output from velocity and/or acceleration set points.
  * <p>
  * Position control: the set point is a position. FFCoefficients use the velocity and acceleration set points of a
- * motion profile (calculates velSetpoint and accelSetpoint). Leave kF at zero.
+ * motion profile (calculates velSetpoint and accelSetpoint). Leave kF at zero. With a static friction window
+ * (setStaticFrictionWindow), kS also applies while the velocity set point is zero (no motion profile, or holding at
+ * its end): in the direction of the position error, phased in past the window start.
  * <p>
  * Velocity control: the set point is a velocity. The caller passes the target velocity as both the position set
  * point and the velocity set point, and the rate of change of the target velocity as the acceleration set point. So,
@@ -287,6 +289,10 @@ public class TrcPidController
     private double maxIntegral = 1.0;
     private double outputLimit = 1.0;
     private Double rampRate = null;
+    // Static friction window: kS follows the error past staticFrictionStart, phased in over staticFrictionRamp (null
+    // = off).
+    private double staticFrictionStart = 0.0;
+    private Double staticFrictionRamp = null;
     // Battery voltage shared by all PID controllers, read at most every BATTERY_READ_INTERVAL.
     private static final Object batteryLock = new Object();
     private static double batteryVoltage = DEF_NOMINAL_VOLTAGE;
@@ -492,6 +498,25 @@ public class TrcPidController
             return voltageGainEnabled;
         }
     }   //isVoltageGainEnabled
+
+    /**
+     * This method sets the static friction window of position control. While the velocity set point is zero (no
+     * motion profile, or holding at its end), the FeedForward kS applies in the direction of the position error,
+     * phased in over a ramp: kS*sign(error)*min(1, (|error| - start)/ramp), 0 within start. This overcomes static
+     * friction near the target, where kP*error alone is too small to move the mechanism. Not for velocity control.
+     *
+     * @param start specifies the error below which kS is not applied (e.g. the hold deadband), in input units.
+     * @param ramp specifies the error range over which kS is phased in past start, in input units (0 for no ramp),
+     *        null to turn the static friction window off.
+     */
+    public void setStaticFrictionWindow(double start, Double ramp)
+    {
+        synchronized (pidCtrlState)
+        {
+            this.staticFrictionStart = start;
+            this.staticFrictionRamp = ramp;
+        }
+    }   //setStaticFrictionWindow
 
     /**
      * This method returns the battery voltage for voltage gain. All PID controllers share one reading, taken
@@ -1241,7 +1266,19 @@ public class TrcPidController
                 // Calculate FeedForward if any.
                 if (pidCtrlState.ffCoeffs != null)
                 {
-                    pidCtrlState.sTerm = pidCtrlState.ffCoeffs.kS*Math.signum(pidCtrlState.velSetpoint);
+                    if (staticFrictionRamp != null && pidCtrlState.velSetpoint == 0.0)
+                    {
+                        // Position control with no moving set point: kS in the direction of the error.
+                        double ffErr = absPosError - staticFrictionStart;
+                        pidCtrlState.sTerm =
+                            ffErr <= 0.0? 0.0:
+                            pidCtrlState.ffCoeffs.kS*Math.signum(pidCtrlState.posError)*
+                            (staticFrictionRamp > 0.0? Math.min(1.0, ffErr/staticFrictionRamp): 1.0);
+                    }
+                    else
+                    {
+                        pidCtrlState.sTerm = pidCtrlState.ffCoeffs.kS*Math.signum(pidCtrlState.velSetpoint);
+                    }
                     pidCtrlState.vTerm = pidCtrlState.ffCoeffs.kV*pidCtrlState.velSetpoint;
                     pidCtrlState.aTerm = pidCtrlState.ffCoeffs.kA*pidCtrlState.accelSetpoint;
                     output += pidCtrlState.sTerm + pidCtrlState.vTerm + pidCtrlState.aTerm;

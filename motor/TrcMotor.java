@@ -72,6 +72,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         public boolean enableIntegralReset = false;
         public boolean voltageGainEnabled = false;
         public Double holdDeadband = null;
+        public Double staticFrictionRamp = null;
         public double pidTarget = 0.0;
 
         /**
@@ -271,6 +272,22 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         }   //setHoldDeadband
 
         /**
+         * This method sets the error range over which the FeedForward kS is phased in when position control has no
+         * moving velocity set point (no motion profile, or holding at its end): kS applies in the direction of the
+         * error, starting at the hold deadband (0 without one) and reaching full kS after this range (see
+         * TrcPidController.setStaticFrictionWindow). Default is pidTolerance. Only applicable for software position
+         * PID control with FeedForward coefficients.
+         *
+         * @param ramp specifies the ramp range in position units (0 for no ramp).
+         * @return this object for chaining.
+         */
+        public PidParams setStaticFrictionRamp(double ramp)
+        {
+            this.staticFrictionRamp = ramp;
+            return this;
+        }   //setStaticFrictionRamp
+
+        /**
          * This method sets parameters related to tuning.
          *
          * @param pidTarget specifies PID control target value.
@@ -293,6 +310,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                    ",enableIntegralReset=" + enableIntegralReset +
                    ",voltageGainEnabled=" + voltageGainEnabled +
                    ",holdDeadband=" + holdDeadband +
+                   ",staticFrictionRamp=" + staticFrictionRamp +
                    ",pidTarget=" + pidTarget + ")";
         }   //toString
     }   //PidParams
@@ -1152,7 +1170,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         {
             setMotorFwdLimitSwitchInverted(inverted);
         }
-    }   //setFwdLimitSwitchInverted
+    }   //setUpperLimitSwitchInverted
 
     /**
      * This method checks if the lower limit switch is enabled.
@@ -1369,7 +1387,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     public TrcEncoder getEncoder()
     {
         return encoder;
-    }   //geetEncoder
+    }   //getEncoder
 
     /**
      * This method waits for the absolute encoder to report a valid reading that stays within the settle tolerance for
@@ -3067,6 +3085,9 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             posPidCtrl.setSquidModeEnabled(pidParams.enableSquid);
             posPidCtrl.setResetIntegralOnSignChange(pidParams.enableIntegralReset);
             posPidCtrl.setVoltageGainEnabled(pidParams.voltageGainEnabled);
+            posPidCtrl.setStaticFrictionWindow(
+                pidParams.holdDeadband != null? pidParams.holdDeadband: 0.0,
+                pidParams.staticFrictionRamp != null? pidParams.staticFrictionRamp: pidParams.pidTolerance);
         }
         else
         {
@@ -3467,7 +3488,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         }
 
         return power;
-    }   //resetStall
+    }   //checkStallReset
 
     //
     // Zero calibration.
@@ -4160,7 +4181,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         }
 
         return presetValue;
-    }   //setPresetPosition`
+    }   //setPresetPosition
 
     /**
      * This method sets the motor to the next preset position up or down from the current position.

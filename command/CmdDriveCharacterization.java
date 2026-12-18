@@ -26,6 +26,9 @@ import java.io.File;
 import java.util.Arrays;
 import java.util.Locale;
 
+import trclib.controller.TrcMotorModel;
+import trclib.controller.TrcMotorModel.Fit;
+import trclib.controller.TrcMotorModel.FitAccumulator;
 import trclib.dataprocessor.TrcUtil;
 import trclib.drivebase.TrcDriveBase;
 import trclib.drivebase.TrcMecanumDrive;
@@ -132,7 +135,6 @@ public class CmdDriveCharacterization extends TrcCommand
     private static final double MIN_R_SQUARED           = 0.9;
     // A wheel or test whose gains differ from the others by more than this fraction gets a warning.
     private static final double MAX_GAIN_SPREAD         = 0.2;
-    private static final int MIN_FIT_SAMPLES            = 10;
     // Logger fields of a sample: run index, time since the run started, battery voltage, then power, position and
     // velocity of each wheel.
     private static final int FIELD_RUN                  = 0;
@@ -307,53 +309,6 @@ public class CmdDriveCharacterization extends TrcCommand
     }   //class Params
 
     /**
-     * This class contains the result of a model fit.
-     */
-    public static class Fit
-    {
-        public final double kS;
-        public final double kV;
-        public final double kA;
-        public final double rSquared;
-        public final double rmse;
-        public final int numSamples;
-
-        /**
-         * Constructor: Creates an instance of the object.
-         *
-         * @param kS specifies the static gain in volts.
-         * @param kV specifies the velocity gain in volts per inch per second.
-         * @param kA specifies the acceleration gain in volts per inch per second squared.
-         * @param rSquared specifies the coefficient of determination of the fit.
-         * @param rmse specifies the root-mean-square error of the fit in volts.
-         * @param numSamples specifies the number of samples in the fit.
-         */
-        public Fit(double kS, double kV, double kA, double rSquared, double rmse, int numSamples)
-        {
-            this.kS = kS;
-            this.kV = kV;
-            this.kA = kA;
-            this.rSquared = rSquared;
-            this.rmse = rmse;
-            this.numSamples = numSamples;
-        }   //Fit
-
-        /**
-         * This method returns the fit in string form.
-         *
-         * @return fit in string form.
-         */
-        @Override
-        public String toString()
-        {
-            return String.format(
-                Locale.US, "kS=%.3f, kV=%.4f, kA=%.4f, R2=%.3f, RMSE=%.3f, n=%d",
-                kS, kV, kA, rSquared, rmse, numSamples);
-        }   //toString
-
-    }   //class Fit
-
-    /**
      * This class describes a run: the test, quasistatic or dynamic, and the direction.
      */
     private static class Run
@@ -388,109 +343,6 @@ public class CmdDriveCharacterization extends TrcCommand
         }   //toString
 
     }   //class Run
-
-    /**
-     * This class does the least squares fit of V = kS*sign(v) + kV*v + kA*a: it finds the kS, kV and kA that make the
-     * sum of the squared differences between the model's voltage and the applied voltage the smallest. That best set
-     * is the solution of three linear equations in kS, kV and kA (the normal equations), whose coefficients are sums
-     * over the samples. So each sample is added to the sums as it comes (add), and the equations are solved at the
-     * end (fit), without storing the samples.
-     */
-    private static class FitAccumulator
-    {
-        private final double[][] xtx = new double[3][3];
-        private final double[] xty = new double[3];
-        private final double[] row = new double[3];
-        private double sumY = 0.0;
-        private double sumYY = 0.0;
-        private int n = 0;
-
-        /**
-         * This method adds a sample.
-         *
-         * @param velocity specifies the wheel velocity.
-         * @param acceleration specifies the wheel acceleration.
-         * @param voltage specifies the applied voltage.
-         */
-        void add(double velocity, double acceleration, double voltage)
-        {
-            row[0] = Math.signum(velocity);
-            row[1] = velocity;
-            row[2] = acceleration;
-            for (int i = 0; i < 3; i++)
-            {
-                for (int j = 0; j < 3; j++)
-                {
-                    xtx[i][j] += row[i]*row[j];
-                }
-                xty[i] += row[i]*voltage;
-            }
-            sumY += voltage;
-            sumYY += voltage*voltage;
-            n++;
-        }   //add
-
-        /**
-         * This method solves the normal equations.
-         *
-         * @return the fit, null if there are too few samples or the equations are singular (e.g. no acceleration).
-         */
-        Fit fit()
-        {
-            if (n < MIN_FIT_SAMPLES)
-            {
-                return null;
-            }
-
-            double det = determinant(xtx[0], xtx[1], xtx[2]);
-            if (Math.abs(det) < 1.0e-12)
-            {
-                return null;
-            }
-            // Cramer's rule: replace column k with X'y.
-            double[] beta = new double[3];
-            for (int k = 0; k < 3; k++)
-            {
-                double[][] m = new double[3][];
-                for (int i = 0; i < 3; i++)
-                {
-                    m[i] = xtx[i].clone();
-                    m[i][k] = xty[i];
-                }
-                beta[k] = determinant(m[0], m[1], m[2])/det;
-            }
-            // SSres = y'y - 2*beta'X'y + beta'X'X*beta.
-            double ssRes = sumYY;
-            for (int i = 0; i < 3; i++)
-            {
-                ssRes -= 2.0*beta[i]*xty[i];
-                for (int j = 0; j < 3; j++)
-                {
-                    ssRes += beta[i]*xtx[i][j]*beta[j];
-                }
-            }
-            ssRes = Math.max(ssRes, 0.0);
-            double ssTot = sumYY - sumY*sumY/n;
-
-            return new Fit(beta[0], beta[1], beta[2], ssTot > 0.0? 1.0 - ssRes/ssTot: 0.0, Math.sqrt(ssRes/n), n);
-        }   //fit
-
-        /**
-         * This method calculates the determinant of a 3x3 matrix.
-         *
-         * @param r0 specifies row 0.
-         * @param r1 specifies row 1.
-         * @param r2 specifies row 2.
-         * @return determinant.
-         */
-        private static double determinant(double[] r0, double[] r1, double[] r2)
-        {
-            return r0[0]*(r1[1]*r2[2] - r1[2]*r2[1]) -
-                   r0[1]*(r1[0]*r2[2] - r1[2]*r2[0]) +
-                   r0[2]*(r1[0]*r2[1] - r1[1]*r2[0]);
-        }   //determinant
-
-    }   //class FitAccumulator
 
     private enum State
     {
@@ -1042,64 +894,45 @@ public class CmdDriveCharacterization extends TrcCommand
         }
         // Pass 2: add each usable sample to the fits. A sample's acceleration is (velocity at sample hi -
         // velocity at sample lo)/(time between them), where lo is the last sample at least ACCEL_HALF_WINDOW
-        // before it and hi the first sample at least ACCEL_HALF_WINDOW after it. lo and hi only move forward as
-        // i does. A sample is skipped if it is between runs, in the first STEP_SKIP_TIME of a dynamic run, or if
-        // lo or hi is missing or in another run.
-        int lo = 0;
-        int hi = 0;
-        for (int i = 0; i < numSamples; i++)
-        {
-            int run = (int) logger.getField(i, FIELD_RUN);
-            double time = logger.getTimestamp(i);
-
-            while (lo + 1 < i && time - logger.getTimestamp(lo + 1) >= ACCEL_HALF_WINDOW)
+        // before it and hi the first sample at least ACCEL_HALF_WINDOW after it (TrcMotorModel.forEachWindowedSample
+        // skips samples between runs and samples whose lo or hi is missing or in another run). A sample in the first
+        // STEP_SKIP_TIME of a dynamic run is skipped too.
+        TrcMotorModel.forEachWindowedSample(
+            logger, FIELD_RUN, ACCEL_HALF_WINDOW,
+            (i, lo, hi) ->
             {
-                lo++;
-            }
+                int run = (int) logger.getField(i, FIELD_RUN);
 
-            if (hi <= i)
-            {
-                hi = i + 1;
-            }
-
-            while (hi < numSamples && logger.getTimestamp(hi) - time < ACCEL_HALF_WINDOW)
-            {
-                hi++;
-            }
-
-            if (run < 0 || runs[run].dynamic && logger.getField(i, FIELD_RUN_TIME) < STEP_SKIP_TIME ||
-                time - logger.getTimestamp(lo) < ACCEL_HALF_WINDOW ||
-                (int) logger.getField(lo, FIELD_RUN) != run ||
-                hi >= numSamples || (int) logger.getField(hi, FIELD_RUN) != run)
-            {
-                continue;
-            }
-
-            int test = runs[run].test.ordinal();
-            double battery = logger.getField(i, FIELD_BATTERY);
-            double dt = logger.getTimestamp(hi) - logger.getTimestamp(lo);
-            for (int w = 0; w < numWheels; w++)
-            {
-                double power = logger.getField(i, FIELD_FIRST_WHEEL + FIELDS_PER_WHEEL*w);
-                double velocity = logger.getField(i, velField(w));
-
-                // A wheel's sample is skipped if it has no power or the wheel is barely moving.
-                if (power != 0.0 && Math.abs(velocity) >= MIN_VELOCITY_RATIO*maxSpeeds[w])
+                if (runs[run].dynamic && logger.getField(i, FIELD_RUN_TIME) < STEP_SKIP_TIME)
                 {
-                    double acceleration =
-                        (logger.getField(hi, velField(w)) - logger.getField(lo, velField(w)))/dt;
-                    double voltage = power*battery;
+                    return;
+                }
 
-                    wheelAccums[test][w].add(velocity, acceleration, voltage);
-                    testAccums[test].add(velocity, acceleration, voltage);
-                    // The strafe test is a diagnostic only, it doesn't go into the recommended gains.
-                    if (test != TestType.Strafe.ordinal())
+                int test = runs[run].test.ordinal();
+                double battery = logger.getField(i, FIELD_BATTERY);
+                double dt = logger.getTimestamp(hi) - logger.getTimestamp(lo);
+                for (int w = 0; w < numWheels; w++)
+                {
+                    double power = logger.getField(i, FIELD_FIRST_WHEEL + FIELDS_PER_WHEEL*w);
+                    double velocity = logger.getField(i, velField(w));
+
+                    // A wheel's sample is skipped if it has no power or the wheel is barely moving.
+                    if (power != 0.0 && Math.abs(velocity) >= MIN_VELOCITY_RATIO*maxSpeeds[w])
                     {
-                        allAccum.add(velocity, acceleration, voltage);
+                        double acceleration =
+                            (logger.getField(hi, velField(w)) - logger.getField(lo, velField(w)))/dt;
+                        double voltage = power*battery;
+
+                        wheelAccums[test][w].add(velocity, acceleration, voltage);
+                        testAccums[test].add(velocity, acceleration, voltage);
+                        // The strafe test is a diagnostic only, it doesn't go into the recommended gains.
+                        if (test != TestType.Strafe.ordinal())
+                        {
+                            allAccum.add(velocity, acceleration, voltage);
+                        }
                     }
                 }
-            }
-        }
+            });
 
         Fit[] fits = new Fit[numTests];
         Fit allFit = allAccum.fit();
@@ -1109,7 +942,7 @@ public class CmdDriveCharacterization extends TrcCommand
         }
         testFits = fits;
         fit = allFit;
-        kP = computeKp(allFit);
+        kP = TrcMotorModel.velocityKp(allFit, params.maxVelError, params.maxControlEffort, params.controlPeriod);
         maxWheelVelocity = computeMaxWheelVelocity(allFit);
 
         report(wheelAccums, fits, allFit, topSpeed, topSpeedBattery);
@@ -1126,37 +959,6 @@ public class CmdDriveCharacterization extends TrcCommand
     {
         return FIELD_FIRST_WHEEL + FIELDS_PER_WHEEL*wheel + 2;
     }   //velField
-
-    /**
-     * This method computes the velocity PID kP with LQR. Between two control loops (controlPeriod apart), the model
-     * says a wheel's velocity changes as v' = a*v + b*u, where u is the voltage beyond the feedforward. LQR finds the
-     * kP (u = kP*error) that minimizes the sum over time of (error/maxVelError)^2 + (u/maxControlEffort)^2: a smaller
-     * maxVelError gives a larger kP (corrects harder), a smaller maxControlEffort a smaller kP (spends fewer volts).
-     * For a model with one variable, the equation for that kP (the discrete algebraic Riccati equation) is a
-     * quadratic, solved directly here.
-     *
-     * @param modelFit specifies the model fit.
-     * @return kP in volts per inch per second, null if the fit has no usable kV and kA.
-     */
-    private Double computeKp(Fit modelFit)
-    {
-        if (modelFit == null || modelFit.kV <= 0.0 || modelFit.kA <= 0.0)
-        {
-            return null;
-        }
-
-        double a = Math.exp(-modelFit.kV*params.controlPeriod/modelFit.kA);
-        double b = (1.0 - a)/modelFit.kV;
-        double q = 1.0/(params.maxVelError*params.maxVelError);
-        double r = 1.0/(params.maxControlEffort*params.maxControlEffort);
-        // P is the positive root of b^2*P^2 + (r*(1 - a^2) - q*b^2)*P - q*r = 0.
-        double c1 = b*b;
-        double c2 = r*(1.0 - a*a) - q*b*b;
-        double c3 = -q*r;
-        double p = (-c2 + Math.sqrt(c2*c2 - 4.0*c1*c3))/(2.0*c1);
-
-        return a*b*p/(r + b*b*p);
-    }   //computeKp
 
     /**
      * This method computes the maximum wheel velocity for the drive velocity control parameters: the steady speed
