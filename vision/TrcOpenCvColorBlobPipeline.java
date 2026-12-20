@@ -1039,10 +1039,7 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
                 {
                     double theta = Math.atan2(-rMat12[0], -rMat02[0]);
 
-                    return new TrcPose2D(
-                        -tVec10[0],
-                        tVec00[0],
-                        -Math.toDegrees(theta));
+                    return new TrcPose2D(tVec00[0], tVec10[0], Math.toDegrees(theta));
                 }
             }
             finally
@@ -1067,10 +1064,10 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
          */
         private Mat cameraRVec(TrcPose3D cameraPose)
         {
-            // trc conventions = yaw is CW around up, pitch is CCW around right, roll is CCW around forward
-            // standard conventions = yaw is CCW around up, pitch is CCW around left, roll is CCW around forward
-            double yaw = -Math.toRadians(cameraPose.yaw);
-            double pitch = -Math.toRadians(cameraPose.pitch);
+            // The camera pose angles are WPILib angles: yaw CCW around up, pitch CCW around left, roll CCW around
+            // forward.
+            double yaw = Math.toRadians(cameraPose.yaw);
+            double pitch = Math.toRadians(cameraPose.pitch);
             double roll = Math.toRadians(cameraPose.roll);
 
             Rotation rot = new Rotation(RotationOrder.ZYX, RotationConvention.VECTOR_OPERATOR, yaw, pitch, roll);
@@ -1094,8 +1091,10 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
         private Mat cameraTVec(TrcPose3D cameraPose)
         {
             Mat tvec = new Mat(3, 1, CvType.CV_64F);
-            tvec.put(0, 0, cameraPose.x);
-            tvec.put(1, 0, cameraPose.y);
+            // TODO: The translation is passed as (right, forward, up) while the rotation above uses (forward, left,
+            //       up). Unverified on a robot; check whether the translation should be (x, y, z).
+            tvec.put(0, 0, -cameraPose.y);
+            tvec.put(1, 0, cameraPose.x);
             tvec.put(2, 0, cameraPose.z);
             return tvec;
         }   //cameraTVec

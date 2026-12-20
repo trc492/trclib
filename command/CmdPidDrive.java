@@ -103,9 +103,10 @@ public class CmdPidDrive extends TrcCommand
         yPidCtrl = pidDrive.getYPidCtrl();
         turnPidCtrl = pidDrive.getTurnPidCtrl();
         // Save old power limits for each DOF so we can restore them when done.
-        oldXOutputLimit = xPidCtrl.getOutputLimit();
-        oldYOutputLimit = yPidCtrl.getOutputLimit();
-        oldTurnOutputLimit = turnPidCtrl.getOutputLimit();
+        // The Y controller is null on a non-holonomic drive base.
+        oldXOutputLimit = xPidCtrl != null? xPidCtrl.getOutputLimit(): 0.0;
+        oldYOutputLimit = yPidCtrl != null? yPidCtrl.getOutputLimit(): 0.0;
+        oldTurnOutputLimit = turnPidCtrl != null? turnPidCtrl.getOutputLimit(): 0.0;
     }   //CmdPidDrive
 
     /**

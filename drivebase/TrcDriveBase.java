@@ -54,6 +54,10 @@ import trclib.timer.TrcTimer;
  * If the subclass does support holonomic drive, it should override the supportsHolonomicDrive method. It must also
  * provide the getOdometryDelta method where it will calculate the drive base position and velocity info according to
  * sensors such as encoders and gyro.
+ * <p>
+ * Coordinates follow the WPILib convention: robot X forward, Y left, rotation counter-clockwise positive; field
+ * origin at the field center, X toward the blue alliance wall, Y left of a red driver facing blue, heading 0 along X
+ * and counter-clockwise positive. Positions are in inches and angles in degrees.
  */
 public abstract class TrcDriveBase implements TrcExclusiveSubsystem
 {
@@ -291,7 +295,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         }   //setPidTolerances
 
         /**
-         * This method sets the parameters for drive base PID control in the X direction.
+         * This method sets the parameters for drive base PID control in the X (forward) direction. Every drive base
+         * needs it.
          *
          * @param pidCoeffs specifies the PID Coefficients.
          * @param powerLimit specifies the PID power limit.
@@ -305,7 +310,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         }   //setXPidParams
 
         /**
-         * This method sets the parameters for drive base PID control in the Y direction.
+         * This method sets the parameters for drive base PID control in the Y (left) direction. Only holonomic drive
+         * bases need it.
          *
          * @param pidCoeffs specifies the PID Coefficients.
          * @param powerLimit specifies the PID power limit.
@@ -587,10 +593,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     private boolean antiTippingEnabled = false;
     private Odometry referenceOdometry = null;
     private boolean synchronizeOdometries = false;
-    // Change of basis matrices to convert between coordinate systems
-    private final RealMatrix enuToNwuChangeOfBasis = MatrixUtils
-        .createRealMatrix(new double[][] { { 0, 1 }, { -1, 0 } });
-    private final RealMatrix nwuToEnuChangeOfBasis = enuToNwuChangeOfBasis.transpose();
 
     /**
      * Constructor: Create an instance of the object.
@@ -1091,8 +1093,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * This method sets the position scales. The raw position from the encoder is in encoder counts. By setting the
      * scale factor, one could make getPosition to return unit in inches, for example.
      *
-     * @param xScale   specifies the X position scale.
-     * @param yScale   specifies the Y position scale.
+     * @param xScale   specifies the X (forward) position scale.
+     * @param yScale   specifies the Y (left) position scale.
      * @param angleScale specifies the angle scale.
      */
     public void setOdometryScales(double xScale, double yScale, double angleScale)
@@ -1114,8 +1116,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * This method sets the position scales. The raw position from the encoder is in encoder counts. By setting the
      * scale factor, one could make getPosition to return unit in inches, for example.
      *
-     * @param xScale specifies the X position scale.
-     * @param yScale specifies the Y position scale.
+     * @param xScale specifies the X (forward) position scale.
+     * @param yScale specifies the Y (left) position scale.
      */
     public void setOdometryScales(double xScale, double yScale)
     {
@@ -1126,11 +1128,11 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * This method sets the position scales. The raw position from the encoder is in encoder counts. By setting the
      * scale factor, one could make getPosition to return unit in inches, for example.
      *
-     * @param yScale specifies the Y position scale.
+     * @param xScale specifies the X (forward) position scale.
      */
-    public void setOdometryScales(double yScale)
+    public void setOdometryScales(double xScale)
     {
-        setOdometryScales(1.0, yScale, 1.0);
+        setOdometryScales(xScale, 1.0, 1.0);
     }   //setOdometryScales
 
     /**
@@ -1435,40 +1437,40 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     /**
      * This method enables anti-tipping drive.
      *
-     * @param xTippingPidCoeffs specifies the anti-tipping PID controller coefficients for the X direction, null for
-     *        non-holonomic drive base.
+     * @param xTippingPidCoeffs specifies the anti-tipping PID controller coefficients for the X (forward) direction.
      * @param xTolerance specifies the X tipping tolerance.
-     * @param xPidInput specifies the X PidInput provider.
-     * @param yTippingPidCoeffs specifies the anti-tipping PID controller coefficients for the Y direction.
+     * @param xPidInput specifies the X PidInput provider (tipping forward/backward, e.g. the gyro pitch).
+     * @param yTippingPidCoeffs specifies the anti-tipping PID controller coefficients for the Y (left) direction, null
+     *        for non-holonomic drive base.
      * @param yTolerance specifies the Y tipping tolerance.
-     * @param yPidInput specifies the Y PidInput provider.
+     * @param yPidInput specifies the Y PidInput provider (tipping sideways, e.g. the gyro roll).
      */
     public void enableAntiTipping(
         TrcPidController.PidCoefficients xTippingPidCoeffs, double xTolerance, DoubleSupplier xPidInput,
         TrcPidController.PidCoefficients yTippingPidCoeffs, double yTolerance, DoubleSupplier yPidInput)
     {
-        if (yTippingPidCoeffs == null || yPidInput == null)
+        if (xTippingPidCoeffs == null || xPidInput == null)
         {
-            throw new IllegalArgumentException("yTippingPidParams and yPidInput must not be null.");
+            throw new IllegalArgumentException("xTippingPidParams and xPidInput must not be null.");
         }
 
-        if (xTippingPidCoeffs != null)
+        if (yTippingPidCoeffs != null)
         {
-            if (xPidInput == null)
+            if (yPidInput == null)
             {
-                throw new IllegalArgumentException("xPidInput must not be null.");
+                throw new IllegalArgumentException("yPidInput must not be null.");
             }
 
-            xTippingPidCtrl = new TrcPidController("xAntiTippingPidCtrl", xTippingPidCoeffs, xPidInput);
-            xTippingPidCtrl.setAbsoluteSetPoint(true);
-            xTippingPidCtrl.setTarget(xPidInput.getAsDouble());
-            xTippingTolerance = xTolerance;
+            yTippingPidCtrl = new TrcPidController("yAntiTippingPidCtrl", yTippingPidCoeffs, yPidInput);
+            yTippingPidCtrl.setAbsoluteSetPoint(true);
+            yTippingPidCtrl.setTarget(yPidInput.getAsDouble());
+            yTippingTolerance = yTolerance;
         }
 
-        yTippingPidCtrl = new TrcPidController("yAntiTippingPidCtrl", yTippingPidCoeffs, yPidInput);
-        yTippingPidCtrl.setAbsoluteSetPoint(true);
-        yTippingPidCtrl.setTarget(yPidInput.getAsDouble());
-        yTippingTolerance = yTolerance;
+        xTippingPidCtrl = new TrcPidController("xAntiTippingPidCtrl", xTippingPidCoeffs, xPidInput);
+        xTippingPidCtrl.setAbsoluteSetPoint(true);
+        xTippingPidCtrl.setTarget(xPidInput.getAsDouble());
+        xTippingTolerance = xTolerance;
 
         antiTippingEnabled = true;
     }   //enableAntiTipping
@@ -1476,14 +1478,14 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     /**
      * This method enables anti-tipping drive.
      *
-     * @param yTippingPidCoeffs specifies the anti-tipping PID controller coefficients for the Y direction.
-     * @param yTolerance specifies the Y tipping tolerance.
-     * @param yPidInput specifies the Y PidInput provider.
+     * @param xTippingPidCoeffs specifies the anti-tipping PID controller coefficients for the X (forward) direction.
+     * @param xTolerance specifies the X tipping tolerance.
+     * @param xPidInput specifies the X PidInput provider (tipping forward/backward, e.g. the gyro pitch).
      */
     public void enableAntiTipping(
-        TrcPidController.PidCoefficients yTippingPidCoeffs, double yTolerance, DoubleSupplier yPidInput)
+        TrcPidController.PidCoefficients xTippingPidCoeffs, double xTolerance, DoubleSupplier xPidInput)
     {
-        enableAntiTipping(null, 0.0, null, yTippingPidCoeffs, yTolerance, yPidInput);
+        enableAntiTipping(xTippingPidCoeffs, xTolerance, xPidInput, null, 0.0, null);
     }   //enableAntiTipping
 
     /**
@@ -1509,7 +1511,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     /**
      * This method calculates and returns the anti-tipping power.
      *
-     * @param xTippingControl specifies true for the X anti-tipping power, false for the Y anti-tipping power.
+     * @param xTippingControl specifies true for the X (forward) anti-tipping power, false for the Y (left) one.
      * @return calculated anti-tipping power.
      */
     public double getAntiTippingPower(boolean xTippingControl)
@@ -1517,6 +1519,12 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         double power;
         TrcPidController tippingPidCtrl = xTippingControl? xTippingPidCtrl: yTippingPidCtrl;
         double tolerance = xTippingControl? xTippingTolerance: yTippingTolerance;
+
+        if (tippingPidCtrl == null)
+        {
+            // No Y anti-tipping configured (non-holonomic drive base).
+            return 0.0;
+        }
 
         power = tippingPidCtrl.calculate();
         if (Math.abs(tippingPidCtrl.getError()) <= tolerance)
@@ -1877,15 +1885,16 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
 
     /**
      * This method drives the motors at "magnitude" and "curve". Both magnitude and curve are -1.0 to +1.0 values,
-     * where 0.0 represents stopped and not turning. curve less than 0 will turn left and curve greater than 0 will
-     * turn right. The algorithm for steering provides a constant turn radius for any normal speed range, both
-     * forward and backward. Increasing sensitivity causes sharper turns for fixed values of curve.
+     * where 0.0 represents stopped and not turning. curve greater than 0 will turn left and curve less than 0 will
+     * turn right (counter-clockwise positive, as WPILib). The algorithm for steering provides a constant turn radius
+     * for any normal speed range, both forward and backward. Increasing sensitivity causes sharper turns for fixed
+     * values of curve.
      *
      * @param owner     specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                  ownership aware.
      * @param magnitude specifies the speed setting for the outside wheel in a turn, forward or backwards, +1 to -1.
-     * @param curve     specifies the rate of turn, constant for different forward speeds. Set curve less than 0 for
-     *                  left turn or curve greater than 0 for right turn. Set curve = e^(-r/w) to get a turn radius r
+     * @param curve     specifies the rate of turn, constant for different forward speeds. Set curve greater than 0 for
+     *                  left turn or curve less than 0 for right turn. Set curve = e^(-r/w) to get a turn radius r
      *                  for wheel base w of your robot. Conversely, turn radius r = -ln(curve)*w for a given value of
      *                  curve and wheel base w.
      * @param inverted  specifies true to invert control (i.e. robot front becomes robot back).
@@ -1908,9 +1917,9 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             ",event=" + event);
         if (validateOwnership(owner))
         {
-            if (curve < 0.0)
+            if (curve > 0.0)
             {
-                double value = Math.log(-curve);
+                double value = Math.log(curve);
                 double ratio = (value - sensitivity) / (value + sensitivity);
                 if (ratio == 0.0)
                 {
@@ -1919,9 +1928,9 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
                 leftOutput = magnitude / ratio;
                 rightOutput = magnitude;
             }
-            else if (curve > 0.0)
+            else if (curve < 0.0)
             {
-                double value = Math.log(curve);
+                double value = Math.log(-curve);
                 double ratio = (value - sensitivity) / (value + sensitivity);
                 if (ratio == 0.0)
                 {
@@ -1942,15 +1951,16 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
 
     /**
      * This method drives the motors at "magnitude" and "curve". Both magnitude and curve are -1.0 to +1.0 values,
-     * where 0.0 represents stopped and not turning. curve less than 0 will turn left and curve greater than 0 will
-     * turn right. The algorithm for steering provides a constant turn radius for any normal speed range, both
-     * forward and backward. Increasing sensitivity causes sharper turns for fixed values of curve.
+     * where 0.0 represents stopped and not turning. curve greater than 0 will turn left and curve less than 0 will
+     * turn right (counter-clockwise positive, as WPILib). The algorithm for steering provides a constant turn radius
+     * for any normal speed range, both forward and backward. Increasing sensitivity causes sharper turns for fixed
+     * values of curve.
      *
      * @param owner     specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                  ownership aware.
      * @param magnitude specifies the speed setting for the outside wheel in a turn, forward or backwards, +1 to -1.
-     * @param curve     specifies the rate of turn, constant for different forward speeds. Set curve less than 0 for
-     *                  left turn or curve greater than 0 for right turn. Set curve = e^(-r/w) to get a turn radius r
+     * @param curve     specifies the rate of turn, constant for different forward speeds. Set curve greater than 0 for
+     *                  left turn or curve less than 0 for right turn. Set curve = e^(-r/w) to get a turn radius r
      *                  for wheel base w of your robot. Conversely, turn radius r = -ln(curve)*w for a given value of
      *                  curve and wheel base w.
      * @param inverted  specifies true to invert control (i.e. robot front becomes robot back).
@@ -1962,13 +1972,14 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
 
     /**
      * This method drives the motors at "magnitude" and "curve". Both magnitude and curve are -1.0 to +1.0 values,
-     * where 0.0 represents stopped and not turning. curve less than 0 will turn left and curve greater than 0 will
-     * turn right. The algorithm for steering provides a constant turn radius for any normal speed range, both
-     * forward and backward. Increasing sensitivity causes sharper turns for fixed values of curve.
+     * where 0.0 represents stopped and not turning. curve greater than 0 will turn left and curve less than 0 will
+     * turn right (counter-clockwise positive, as WPILib). The algorithm for steering provides a constant turn radius
+     * for any normal speed range, both forward and backward. Increasing sensitivity causes sharper turns for fixed
+     * values of curve.
      *
      * @param magnitude specifies the speed setting for the outside wheel in a turn, forward or backwards, +1 to -1.
-     * @param curve     specifies the rate of turn, constant for different forward speeds. Set curve less than 0 for
-     *                  left turn or curve greater than 0 for right turn. Set curve = e^(-r/w) to get a turn radius r
+     * @param curve     specifies the rate of turn, constant for different forward speeds. Set curve greater than 0 for
+     *                  left turn or curve less than 0 for right turn. Set curve = e^(-r/w) to get a turn radius r
      *                  for wheel base w of your robot. Conversely, turn radius r = -ln(curve)*w for a given value of
      *                  curve and wheel base w.
      * @param inverted  specifies true to invert control (i.e. robot front becomes robot back).
@@ -2005,13 +2016,13 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //curveDrive
 
     /**
-     * This method implements arcade drive where drivePower controls how fast the robot goes in the y-axis and
-     * turnPower controls how fast it will turn.
+     * This method implements arcade drive where drivePower controls how fast the robot goes along the x-axis
+     * (forward) and turnPower controls how fast it will turn.
      *
      * @param owner      specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                   ownership aware.
      * @param drivePower specifies the drive power value.
-     * @param turnPower  specifies the turn power value.
+     * @param turnPower  specifies the turn power value (counter-clockwise positive).
      * @param inverted   specifies true to invert control (i.e. robot front becomes robot back).
      * @param driveTime  specifies the amount of time in seconds after which the drive base will stop.
      * @param event      specifies the event to signal when driveTime has expired, can be null if not provided.
@@ -2035,8 +2046,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             drivePower = TrcUtil.clipRange(drivePower);
             turnPower = TrcUtil.clipRange(turnPower);
 
-            leftPower = drivePower + turnPower;
-            rightPower = drivePower - turnPower;
+            leftPower = drivePower - turnPower;
+            rightPower = drivePower + turnPower;
             double maxMag = Math.max(Math.abs(leftPower), Math.abs(rightPower));
             if (maxMag > 1.0)
             {
@@ -2049,13 +2060,13 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //arcadeDrive
 
     /**
-     * This method implements arcade drive where drivePower controls how fast the robot goes in the y-axis and
-     * turnPower controls how fast it will turn.
+     * This method implements arcade drive where drivePower controls how fast the robot goes along the x-axis
+     * (forward) and turnPower controls how fast it will turn.
      *
      * @param owner      specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                   ownership aware.
      * @param drivePower specifies the drive power value.
-     * @param turnPower  specifies the turn power value.
+     * @param turnPower  specifies the turn power value (counter-clockwise positive).
      * @param inverted   specifies true to invert control (i.e. robot front becomes robot back).
      */
     public void arcadeDrive(String owner, double drivePower, double turnPower, boolean inverted)
@@ -2064,11 +2075,11 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //arcadeDrive
 
     /**
-     * This method implements arcade drive where drivePower controls how fast the robot goes in the y-axis and
-     * turnPower controls how fast it will turn.
+     * This method implements arcade drive where drivePower controls how fast the robot goes along the x-axis
+     * (forward) and turnPower controls how fast it will turn.
      *
      * @param drivePower specifies the drive power value.
-     * @param turnPower  specifies the turn power value.
+     * @param turnPower  specifies the turn power value (counter-clockwise positive).
      * @param inverted   specifies true to invert control (i.e. robot front becomes robot back).
      * @param driveTime  specifies the amount of time in seconds after which the drive base will stop.
      * @param event      specifies the event to signal when driveTime has expired, can be null if not provided.
@@ -2079,11 +2090,11 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //arcadeDrive
 
     /**
-     * This method implements arcade drive where drivePower controls how fast the robot goes in the y-axis and
-     * turnPower controls how fast it will turn.
+     * This method implements arcade drive where drivePower controls how fast the robot goes along the x-axis
+     * (forward) and turnPower controls how fast it will turn.
      *
      * @param drivePower specifies the drive power value.
-     * @param turnPower  specifies the turn power value.
+     * @param turnPower  specifies the turn power value (counter-clockwise positive).
      * @param driveTime  specifies the amount of time in seconds after which the drive base will stop.
      * @param event      specifies the event to signal when driveTime has expired, can be null if not provided.
      */
@@ -2093,11 +2104,11 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //arcadeDrive
 
     /**
-     * This method implements arcade drive where drivePower controls how fast the robot goes in the y-axis and
-     * turnPower controls how fast it will turn.
+     * This method implements arcade drive where drivePower controls how fast the robot goes along the x-axis
+     * (forward) and turnPower controls how fast it will turn.
      *
      * @param drivePower specifies the drive power value.
-     * @param turnPower  specifies the turn power value.
+     * @param turnPower  specifies the turn power value (counter-clockwise positive).
      */
     public void arcadeDrive(double drivePower, double turnPower)
     {
@@ -2112,9 +2123,9 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      *
      * @param owner     specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                  ownership aware.
-     * @param xPower    specifies the x power.
-     * @param yPower    specifies the y power.
-     * @param turnPower specifies the rotating power.
+     * @param xPower    specifies the x power (forward positive).
+     * @param yPower    specifies the y power (left positive).
+     * @param turnPower specifies the rotating power (counter-clockwise positive).
      * @param gyroAngle specifies the gyro angle to maintain for field relative drive. DO NOT use this with inverted,
      *                  Set to null if not field relative driving.
      * @param driveTime specifies the amount of time in seconds after which the drive base will stop.
@@ -2135,9 +2146,9 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      *
      * @param owner     specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                  ownership aware.
-     * @param xPower    specifies the x power.
-     * @param yPower    specifies the y power.
-     * @param turnPower specifies the rotating power.
+     * @param xPower    specifies the x power (forward positive).
+     * @param yPower    specifies the y power (left positive).
+     * @param turnPower specifies the rotating power (counter-clockwise positive).
      * @param gyroAngle specifies the gyro angle to maintain for field relative drive. DO NOT use this with inverted,
      *                  Set to null if not field relative driving.
      */
@@ -2153,9 +2164,9 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      *
      * @param owner     specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                  ownership aware.
-     * @param xPower    specifies the x power.
-     * @param yPower    specifies the y power.
-     * @param turnPower specifies the rotating power.
+     * @param xPower    specifies the x power (forward positive).
+     * @param yPower    specifies the y power (left positive).
+     * @param turnPower specifies the rotating power (counter-clockwise positive).
      * @param driveTime specifies the amount of time in seconds after which the drive base will stop.
      * @param event     specifies the event to signal when driveTime has expired, can be null if not provided.
      */
@@ -2172,9 +2183,9 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      *
      * @param owner    specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                 ownership aware.
-     * @param xPower    specifies the x power.
-     * @param yPower    specifies the y power.
-     * @param turnPower specifies the rotating power.
+     * @param xPower    specifies the x power (forward positive).
+     * @param yPower    specifies the y power (left positive).
+     * @param turnPower specifies the rotating power (counter-clockwise positive).
      */
     public void holonomicDrive(String owner, double xPower, double yPower, double turnPower)
     {
@@ -2186,9 +2197,9 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * controls how fast the robot will go in the y direction. Rotation controls how fast the robot rotates and
      * gyroAngle specifies the heading the robot should maintain.
      *
-     * @param xPower    specifies the x power.
-     * @param yPower    specifies the y power.
-     * @param turnPower specifies the rotating power.
+     * @param xPower    specifies the x power (forward positive).
+     * @param yPower    specifies the y power (left positive).
+     * @param turnPower specifies the rotating power (counter-clockwise positive).
      * @param driveTime specifies the amount of time in seconds after which the drive base will stop.
      * @param event     specifies the event to signal when driveTime has expired, can be null if not provided.
      */
@@ -2203,9 +2214,9 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * controls how fast the robot will go in the y direction. Rotation controls how fast the robot rotates and
      * gyroAngle specifies the heading the robot should maintain.
      *
-     * @param xPower    specifies the x power.
-     * @param yPower    specifies the y power.
-     * @param turnPower specifies the rotating power.
+     * @param xPower    specifies the x power (forward positive).
+     * @param yPower    specifies the y power (left positive).
+     * @param turnPower specifies the rotating power (counter-clockwise positive).
      */
     public void holonomicDrive(double xPower, double yPower, double turnPower)
     {
@@ -2217,9 +2228,9 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * controls how fast the robot will go in the y direction. Rotation controls how fast the robot rotates and
      * gyroAngle specifies the heading the robot should maintain.
      *
-     * @param xPower    specifies the x power.
-     * @param yPower    specifies the y power.
-     * @param turnPower specifies the rotating power.
+     * @param xPower    specifies the x power (forward positive).
+     * @param yPower    specifies the y power (left positive).
+     * @param turnPower specifies the rotating power (counter-clockwise positive).
      * @param gyroAngle specifies the gyro angle to maintain for field relative drive. DO NOT use this with inverted,
      *                  Set to null if not field relative driving.
      * @param driveTime specifies the amount of time in seconds after which the drive base will stop.
@@ -2239,7 +2250,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      *                  ownership aware.
      * @param magnitude specifies the magnitude combining x and y axes.
      * @param direction specifies the direction in degrees.
-     * @param rotation  specifies the rotation power.
+     * @param rotation  specifies the rotation power (counter-clockwise positive).
      * @param gyroAngle specifies the gyro angle to maintain for field relative drive. DO NOT use this with inverted,
      *                  Set to null if not field relative driving.
      * @param driveTime specifies the amount of time in seconds after which the drive base will stop.
@@ -2251,7 +2262,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     {
         double dirInRads = Math.toRadians(direction);
         holonomicDrive(
-            owner, magnitude * Math.sin(dirInRads), magnitude * Math.cos(dirInRads), rotation, gyroAngle, driveTime,
+            owner, magnitude * Math.cos(dirInRads), magnitude * Math.sin(dirInRads), rotation, gyroAngle, driveTime,
             event);
     }   //holonomicDrive_Polar
 
@@ -2262,8 +2273,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * @param owner     specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                  ownership aware.
      * @param magnitude specifies the magnitude combining x and y axes.
-     * @param direction specifies the direction in degrees. 0 is forward. Positive is clockwise.
-     * @param rotation  specifies the rotation power.
+     * @param direction specifies the direction in degrees. 0 is forward. Positive is counter-clockwise.
+     * @param rotation  specifies the rotation power (counter-clockwise positive).
      * @param driveTime specifies the amount of time in seconds after which the drive base will stop.
      * @param event     specifies the event to signal when driveTime has expired, can be null if not provided.
      */
@@ -2278,8 +2289,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * direction and how fast it will rotate.
      *
      * @param magnitude specifies the magnitude combining x and y axes.
-     * @param direction specifies the direction in degrees. 0 is forward. Positive is clockwise.
-     * @param rotation  specifies the rotation power.
+     * @param direction specifies the direction in degrees. 0 is forward. Positive is counter-clockwise.
+     * @param rotation  specifies the rotation power (counter-clockwise positive).
      * @param gyroAngle specifies the current gyro heading. Use this to drive by the field reference frame.
      * @param driveTime specifies the amount of time in seconds after which the drive base will stop.
      * @param event     specifies the event to signal when driveTime has expired, can be null if not provided.
@@ -2296,7 +2307,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      *
      * @param magnitude specifies the magnitude combining x and y axes.
      * @param direction specifies the direction in degrees.
-     * @param rotation  specifies the rotation power.
+     * @param rotation  specifies the rotation power (counter-clockwise positive).
      * @param driveTime specifies the amount of time in seconds after which the drive base will stop.
      * @param event     specifies the event to signal when driveTime has expired, can be null if not provided.
      */
@@ -2311,8 +2322,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * direction and how fast it will rotate.
      *
      * @param magnitude specifies the magnitude combining x and y axes.
-     * @param direction specifies the direction in degrees. 0 is forward. Positive is clockwise.
-     * @param rotation  specifies the rotation power.
+     * @param direction specifies the direction in degrees. 0 is forward. Positive is counter-clockwise.
+     * @param rotation  specifies the rotation power (counter-clockwise positive).
      * @param gyroAngle specifies the current gyro heading. Use this to drive by the field reference frame.
      */
     public void holonomicDrive_Polar(double magnitude, double direction, double rotation, double gyroAngle)
@@ -2325,8 +2336,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * direction and how fast it will rotate.
      *
      * @param magnitude specifies the magnitude combining x and y axes.
-     * @param direction specifies the direction in degrees. 0 is forward. Positive is clockwise.
-     * @param rotation  specifies the rotation power.
+     * @param direction specifies the direction in degrees. 0 is forward. Positive is counter-clockwise.
+     * @param rotation  specifies the rotation power (counter-clockwise positive).
      */
     public void holonomicDrive_Polar(double magnitude, double direction, double rotation)
     {
@@ -2501,13 +2512,10 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     {
         if (USE_CURVED_PATH)
         {
-            // The math below uses a different coordinate system (NWU) so we have to convert
-            double[] posArr = enuToNwuChangeOfBasis.operate(new double[] { delta.position.x, delta.position.y });
-            double x = posArr[0];
-            double y = posArr[1];
-            // Convert clockwise degrees to counter-clockwise radians
-            double theta = Math.toRadians(-delta.position.angle);
-            double headingRad = Math.toRadians(-angle);
+            double x = delta.position.x;
+            double y = delta.position.y;
+            double theta = Math.toRadians(delta.position.angle);
+            double headingRad = Math.toRadians(angle);
 
             // The derivation of the following math is here in section 11.1
             // (https://file.tavsys.net/control/state-space-guide.pdf)
@@ -2539,14 +2547,12 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             RealVector C = MatrixUtils.createRealVector(new double[] { x, y, theta });
             // Get the change in global pose
             RealVector globalPose = A.multiply(B).operate(C);
-            // Convert back to our (ENU) reference frame
-            RealVector pos = nwuToEnuChangeOfBasis.operate(globalPose.getSubVector(0, 2));
-            // Convert back to clockwise degrees for angle
-            theta = Math.toDegrees(-globalPose.getEntry(2));
+            RealVector pos = globalPose.getSubVector(0, 2);
+            theta = Math.toDegrees(globalPose.getEntry(2));
 
             // Rotate the velocity vector into the global reference frame
             RealVector vel = MatrixUtils.createRealVector(new double[] { delta.velocity.x, delta.velocity.y });
-            vel = TrcUtil.rotateCW(vel, angle);
+            vel = TrcUtil.rotateCCW(vel, angle);
 
             // Update the odometry values
             odometry.position.x += pos.getEntry(0);
@@ -2561,8 +2567,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             RealVector pos = MatrixUtils.createRealVector(new double[] { delta.position.x, delta.position.y });
             RealVector vel = MatrixUtils.createRealVector(new double[] { delta.velocity.x, delta.velocity.y });
 
-            pos = TrcUtil.rotateCW(pos, odometry.position.angle);
-            vel = TrcUtil.rotateCW(vel, odometry.position.angle);
+            pos = TrcUtil.rotateCCW(pos, odometry.position.angle);
+            vel = TrcUtil.rotateCCW(vel, odometry.position.angle);
 
             odometry.position.x += pos.getEntry(0);
             odometry.position.y += pos.getEntry(1);

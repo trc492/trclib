@@ -148,8 +148,9 @@ public class TrcTestAreaDrive
     }   //getPassCount
 
     /**
-     * This method returns the robot pose relative to the start pose: x is the distance to the side of the line
-     * (positive to the right), y the distance along the line, angle the heading change.
+     * This method returns the robot pose relative to the start pose: x is the distance along the line, y the
+     * distance to the side of the line (positive to the left), angle the heading change (counter-clockwise
+     * positive).
      *
      * @return robot pose relative to the start pose, null if not active.
      */
@@ -163,7 +164,7 @@ public class TrcTestAreaDrive
      * turnarounds, the sideways and heading corrections and the safety stop described in the class description.
      *
      * @param travelAngle specifies the travel direction relative to the line in degrees: 0 along the line, positive
-     *        to the right. It applies on both passes (driving back, positive is still to the robot's right).
+     *        to the left. It applies on both passes (driving back, positive is still to the robot's left).
      * @return true if the robot is driving, false if it is stopped (not active, or stopped for leaving the area).
      */
     public boolean drive(double travelAngle)
@@ -175,29 +176,29 @@ public class TrcTestAreaDrive
             return false;
         }
 
-        if (Math.abs(areaPose.x) > lateralLimit || areaPose.y > runDistance + TrcTestArea.COAST_MARGIN ||
-            areaPose.y < -TrcTestArea.COAST_MARGIN)
+        if (Math.abs(areaPose.y) > lateralLimit || areaPose.x > runDistance + TrcTestArea.COAST_MARGIN ||
+            areaPose.x < -TrcTestArea.COAST_MARGIN)
         {
             tracer.traceWarn(instanceName, "Robot left the test area (areaPose=%s), stopping.", areaPose);
             stop();
             return false;
         }
 
-        if (direction > 0.0 && areaPose.y >= runDistance)
+        if (direction > 0.0 && areaPose.x >= runDistance)
         {
             direction = -1.0;
             passCount++;
         }
-        else if (direction < 0.0 && areaPose.y <= 0.0)
+        else if (direction < 0.0 && areaPose.x <= 0.0)
         {
             direction = 1.0;
             passCount++;
         }
 
         double angle = Math.toRadians(travelAngle);
-        double xPower =
-            drivePower*Math.sin(angle) + TrcUtil.clipRange(-LATERAL_GAIN*areaPose.x, MAX_CORRECTION_POWER);
-        double yPower = direction*drivePower*Math.cos(angle);
+        double xPower = direction*drivePower*Math.cos(angle);
+        double yPower =
+            drivePower*Math.sin(angle) + TrcUtil.clipRange(-LATERAL_GAIN*areaPose.y, MAX_CORRECTION_POWER);
         // Positive turn power increases the heading; areaPose.angle is the heading change since the start.
         double turnPower =
             TrcUtil.clipRange(-HEADING_GAIN*TrcUtil.normalizeAngle(areaPose.angle), MAX_CORRECTION_POWER);

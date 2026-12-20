@@ -38,12 +38,12 @@ import trclib.timer.TrcTimer;
 
 /**
  * This class implements a PID controlled robot drive. A PID controlled robot drive consist of a robot drive base
- * and three PID controllers, one for the X direction, one for the Y direction and one for turn. If the robot drive
- * base is incapable of moving in the X direction, the X PID controller will be null. In addition, it has stall
- * detection support which will detect drive base stall condition. The drive base could stall if the robot runs into
- * an obstacle in low power or the robot is very close to target and doesn't have enough power to overcome steady
- * state error. When stall condition is detected, PID drive will be aborted so that the robot won't get stuck waiting
- * forever trying to reach target.
+ * and three PID controllers, one for the X (forward) direction, one for the Y (left) direction and one for turn
+ * (counter-clockwise positive). If the robot drive base is incapable of moving in the Y direction, the Y PID
+ * controller will be null. In addition, it has stall detection support which will detect drive base stall condition.
+ * The drive base could stall if the robot runs into an obstacle in low power or the robot is very close to target
+ * and doesn't have enough power to overcome steady state error. When stall condition is detected, PID drive will be
+ * aborted so that the robot won't get stuck waiting forever trying to reach target.
  */
 public class TrcPidDrive
 {
@@ -118,10 +118,11 @@ public class TrcPidDrive
      *
      * @param instanceName specifies the instance name.
      * @param driveBase specifies the drive base object.
-     * @param xPidCoeffs specifies the PID coefficients of the X PID controller.
+     * @param xPidCoeffs specifies the PID coefficients of the X (forward) PID controller.
      * @param xTolerance specifies the X PID tolerance.
      * @param xPidInput specifies the method to call to get X input.
-     * @param yPidCoeffs specifies the PID coefficients of the Y PID controller.
+     * @param yPidCoeffs specifies the PID coefficients of the Y (left) PID controller, null for a non-holonomic
+     *        drive base.
      * @param yTolerance specifies the Y PID tolerance.
      * @param yPidInput specifies the method to call to get Y input.
      * @param turnPidCoeffs specifies the PID coefficients of the turn PID controller.
@@ -137,9 +138,9 @@ public class TrcPidDrive
         this.tracer = new TrcDbgTrace();
         this.instanceName = instanceName;
         this.driveBase = driveBase;
-        this.xPidCtrl = xPidCoeffs != null?
-            new TrcPidController(instanceName + ".xPidCtrl", xPidCoeffs, xPidInput): null;
-        this.yPidCtrl = new TrcPidController(instanceName + ".yPidCtrl", yPidCoeffs, yPidInput);
+        this.xPidCtrl = new TrcPidController(instanceName + ".xPidCtrl", xPidCoeffs, xPidInput);
+        this.yPidCtrl = yPidCoeffs != null?
+            new TrcPidController(instanceName + ".yPidCtrl", yPidCoeffs, yPidInput): null;
         this.turnPidCtrl = new TrcPidController(instanceName + "turnPidCtrl", turnPidCoeffs, turnPidInput);
         this.xTolerance = xTolerance;
         this.yTolerance = yTolerance;
@@ -161,20 +162,20 @@ public class TrcPidDrive
      *
      * @param instanceName specifies the instance name.
      * @param driveBase specifies the drive base object.
-     * @param yPidCoeffs specifies the PID coefficients of the Y PID controller.
-     * @param yTolerance specifies the Y PID tolerance.
-     * @param yPidInput specifies the method to call to get Y input.
+     * @param xPidCoeffs specifies the PID coefficients of the X (forward) PID controller.
+     * @param xTolerance specifies the X PID tolerance.
+     * @param xPidInput specifies the method to call to get X input.
      * @param turnPidCoeffs specifies the PID coefficients of the turn PID controller.
      * @param turnTolerance specifies the Turn PID tolerance.
      * @param turnPidInput specifies the method to call to get turn input.
      */
     public TrcPidDrive(
         String instanceName, TrcDriveBase driveBase,
-        TrcPidController.PidCoefficients yPidCoeffs, double yTolerance, DoubleSupplier yPidInput,
+        TrcPidController.PidCoefficients xPidCoeffs, double xTolerance, DoubleSupplier xPidInput,
         TrcPidController.PidCoefficients turnPidCoeffs, double turnTolerance, DoubleSupplier turnPidInput)
     {
-        this(instanceName, driveBase, null, 0.0, null,
-             yPidCoeffs, yTolerance, yPidInput, turnPidCoeffs, turnTolerance, turnPidInput);
+        this(instanceName, driveBase, xPidCoeffs, xTolerance, xPidInput,
+             null, 0.0, null, turnPidCoeffs, turnTolerance, turnPidInput);
     }   //TrcPidDrive
 
     /**
@@ -203,14 +204,14 @@ public class TrcPidDrive
     }   //setPidTolerances
 
     /**
-     * This method sets the PID tolerances for X, Y and Turn.
+     * This method sets the PID tolerances for X and Turn (non-holonomic drive base).
      *
-     * @param yTolerance specifies Y PID tolerance.
+     * @param xTolerance specifies X PID tolerance.
      * @param turnTolerance specifies Turn PID tolerance.
      */
-    public synchronized void setPidTolerances(double yTolerance, double turnTolerance)
+    public synchronized void setPidTolerances(double xTolerance, double turnTolerance)
     {
-        setPidTolerances(0.0, yTolerance, turnTolerance);
+        setPidTolerances(xTolerance, 0.0, turnTolerance);
     }   //setPidTolerances
 
     /**
@@ -256,11 +257,11 @@ public class TrcPidDrive
      */
     public synchronized void setSquidModeEnabled(boolean enable)
     {
-        if (xPidCtrl != null)
+        xPidCtrl.setSquidModeEnabled(enable);
+        if (yPidCtrl != null)
         {
-            xPidCtrl.setSquidModeEnabled(enable);
+            yPidCtrl.setSquidModeEnabled(enable);
         }
-        yPidCtrl.setSquidModeEnabled(enable);
         turnPidCtrl.setSquidModeEnabled(enable);
     }   //setSquidModeEnabled
 
@@ -446,11 +447,11 @@ public class TrcPidDrive
     public void setStallDetectionEnabled(
         double stallDetectionDelay, double stallDetectionTimeout, double stallErrorRateThreshold)
     {
-        if (xPidCtrl != null)
+        xPidCtrl.setStallDetectionEnabled(stallDetectionDelay, stallDetectionTimeout, stallErrorRateThreshold);
+        if (yPidCtrl != null)
         {
-            xPidCtrl.setStallDetectionEnabled(stallDetectionDelay, stallDetectionTimeout, stallErrorRateThreshold);
+            yPidCtrl.setStallDetectionEnabled(stallDetectionDelay, stallDetectionTimeout, stallErrorRateThreshold);
         }
-        yPidCtrl.setStallDetectionEnabled(stallDetectionDelay, stallDetectionTimeout, stallErrorRateThreshold);
         turnPidCtrl.setStallDetectionEnabled(stallDetectionDelay, stallDetectionTimeout, stallErrorRateThreshold);
     }   //setStallDetectionEnabled
 
@@ -461,11 +462,11 @@ public class TrcPidDrive
      */
     public void setStallDetectionEnabled(boolean enabled)
     {
-        if (xPidCtrl != null)
+        xPidCtrl.setStallDetectionEnabled(enabled);
+        if (yPidCtrl != null)
         {
-            xPidCtrl.setStallDetectionEnabled(enabled);
+            yPidCtrl.setStallDetectionEnabled(enabled);
         }
-        yPidCtrl.setStallDetectionEnabled(enabled);
         turnPidCtrl.setStallDetectionEnabled(enabled);
     }   //setStallDetectionEnabled
 
@@ -1222,7 +1223,7 @@ public class TrcPidDrive
         {
             this.owner = owner;
 
-            if (xPidCtrl != null)
+            if (yPidCtrl != null)
             {
                 manualX = xPower;
                 manualY = yPower;
@@ -1435,7 +1436,7 @@ public class TrcPidDrive
             pidDriveTaskProfiler.recordProfilePointElapsedTime("Finish", startNanoTime, true);
         }
         // If we come here, we are not on target yet, keep driving.
-        else if (xPidCtrl != null && driveBase.supportsHolonomicDrive())
+        else if (yPidCtrl != null && driveBase.supportsHolonomicDrive())
         {
             startNanoTime = TrcTimer.getNanoTime();
             driveBase.holonomicDrive(owner, xPower, yPower, turnPower);
@@ -1452,24 +1453,26 @@ public class TrcPidDrive
 
                 case PIVOT_FORWARD:
                 case CURVE:
+                    // Turn power is counter-clockwise positive: turning left drives the right side forward.
                     if (turnPower < 0.0)
                     {
-                        driveBase.tankDrive(owner, 0.0, -turnPower);
+                        driveBase.tankDrive(owner, -turnPower, 0.0);
                     }
                     else
                     {
-                        driveBase.tankDrive(owner, turnPower, 0.0);
+                        driveBase.tankDrive(owner, 0.0, turnPower);
                     }
                     break;
 
                 case PIVOT_BACKWARD:
+                    // Turn power is counter-clockwise positive: turning left drives the left side backward.
                     if (turnPower < 0.0)
                     {
-                        driveBase.tankDrive(owner, turnPower, 0.0);
+                        driveBase.tankDrive(owner, 0.0, turnPower);
                     }
                     else
                     {
-                        driveBase.tankDrive(owner, 0.0, -turnPower);
+                        driveBase.tankDrive(owner, -turnPower, 0.0);
                     }
                     break;
             }
@@ -1479,13 +1482,13 @@ public class TrcPidDrive
         {
             // We are still in an in-place turn.
             startNanoTime = TrcTimer.getNanoTime();
-            driveBase.arcadeDrive(owner, yPower, turnPower, false);
+            driveBase.arcadeDrive(owner, xPower, turnPower, false);
             pidDriveTaskProfiler.recordProfilePointElapsedTime("TurnInPlace", startNanoTime, true);
         }
         else
         {
             startNanoTime = TrcTimer.getNanoTime();
-            driveBase.curveDrive(owner, yPower, turnPower, false);
+            driveBase.curveDrive(owner, xPower, turnPower, false);
             pidDriveTaskProfiler.recordProfilePointElapsedTime("CurveTurn", startNanoTime, true);
         }
 

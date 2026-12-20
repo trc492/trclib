@@ -223,8 +223,8 @@ public class TrcGridDrive
 
     /**
      * This method returns an intermediate grid cell so that travelling from the start cell to the end cell will
-     * go through the intermediate cell such that the robot will only travel in the direction of north/south and
-     * east/west but not diagonally and will be centering itself in the grid cells.
+     * go through the intermediate cell such that the robot will only travel along the X or the Y axis but not
+     * diagonally and will be centering itself in the grid cells.
      *
      * @param startCell specifies the start cell.
      * @param endCell specifies the end cell.
@@ -239,13 +239,13 @@ public class TrcGridDrive
             intermediateCell = startCell.clone();
             if (startCell.angle == 0.0 || startCell.angle == 180.0)
             {
-                // Robot heading is north or south.
-                intermediateCell.y = endCell.y;
+                // Robot heading is along the X axis.
+                intermediateCell.x = endCell.x;
             }
             else
             {
-                // Robot heading is east or west.
-                intermediateCell.x = endCell.x;
+                // Robot heading is along the Y axis.
+                intermediateCell.y = endCell.y;
             }
         }
 
@@ -256,8 +256,8 @@ public class TrcGridDrive
      * This method adds a movement segment to the drive queue. Note: it is expected that only one argument will be
      * non-zero and the other one must be zero.
      *
-     * @param xGridCells specifies the X movement in number of grid cells, positive for East, negative for West.
-     * @param yGridCells specifies the Y movement in number of grid cells, positive for North, negative for South.
+     * @param xGridCells specifies the X movement in number of grid cells (positive along +X).
+     * @param yGridCells specifies the Y movement in number of grid cells (positive along +Y).
      */
     private void setRelativeGridTarget(int xGridCells, int yGridCells)
     {
@@ -275,7 +275,7 @@ public class TrcGridDrive
     /**
      * This method adds an X movement segment to the drive queue.
      *
-     * @param gridCells specifies the X movement in number of grid cells, positive for East, negative for West.
+     * @param gridCells specifies the X movement in number of grid cells (positive along +X).
      */
     public void setRelativeXGridTarget(int gridCells)
     {
@@ -285,7 +285,7 @@ public class TrcGridDrive
     /**
      * This method adds an Y movement segment to the drive queue.
      *
-     * @param gridCells specifies the Y movement in number of grid cells, positive for North, negative for South.
+     * @param gridCells specifies the Y movement in number of grid cells (positive along +Y).
      */
     public void setRelativeYGridTarget(int gridCells)
     {
@@ -395,79 +395,79 @@ public class TrcGridDrive
                     // Turning, create an endpoint for the first segment and a startpoint for the next segment.
                     if (prevSegment.angle == 0.0)
                     {
-                        // Heading is North.
-                        prevEndPoint.y += turnStartAdj;
-                        if (nextSegment.x > 0.0)
-                        {
-                            nextStartPoint.x = prevSegment.x + turnEndAdj;
-                            nextStartPoint.y = prevSegment.y + forwardAdj;
-                            nextStartPoint.angle = 90.0;
-                        }
-                        else
-                        {
-                            nextStartPoint.x = prevSegment.x - turnEndAdj;
-                            nextStartPoint.y = prevSegment.y + forwardAdj;
-                            nextStartPoint.angle = 270.0;
-                        }
-                        nextSegmentPoint.x += prevSegment.x;
-                        nextSegmentPoint.y = nextStartPoint.y;
-                    }
-                    else if (prevSegment.angle == 180.0)
-                    {
-                        // Heading is South.
-                        prevEndPoint.y -= turnStartAdj;
-                        if (nextSegment.x > 0.0)
-                        {
-                            nextStartPoint.x = prevSegment.x + turnEndAdj;
-                            nextStartPoint.y = prevSegment.y - forwardAdj;
-                            nextStartPoint.angle = 90.0;
-                        }
-                        else
-                        {
-                            nextStartPoint.x = prevSegment.x - turnEndAdj;
-                            nextStartPoint.y = prevSegment.y - forwardAdj;
-                            nextStartPoint.angle = 270.0;
-                        }
-                        nextSegmentPoint.x += prevSegment.x;
-                        nextSegmentPoint.y = nextStartPoint.y;
-                    }
-                    else if (prevSegment.angle == 90.0)
-                    {
-                        // Headihg is East.
+                        // Heading is +X.
                         prevEndPoint.x += turnStartAdj;
                         if (nextSegment.y > 0.0)
                         {
                             nextStartPoint.x = prevSegment.x + forwardAdj;
                             nextStartPoint.y = prevSegment.y + turnEndAdj;
-                            nextStartPoint.angle = 0.0;
+                            nextStartPoint.angle = 90.0;
                         }
                         else
                         {
                             nextStartPoint.x = prevSegment.x + forwardAdj;
                             nextStartPoint.y = prevSegment.y - turnEndAdj;
-                            nextStartPoint.angle = 180.0;
+                            nextStartPoint.angle = 270.0;
                         }
                         nextSegmentPoint.x = nextStartPoint.x;
                         nextSegmentPoint.y += prevSegment.y;
                     }
-                    else if (prevSegment.angle == 270.0)
+                    else if (prevSegment.angle == 180.0)
                     {
-                        // Heading is West.
+                        // Heading is -X.
                         prevEndPoint.x -= turnStartAdj;
                         if (nextSegment.y > 0.0)
                         {
                             nextStartPoint.x = prevSegment.x - forwardAdj;
                             nextStartPoint.y = prevSegment.y + turnEndAdj;
-                            nextStartPoint.angle = 0.0;
+                            nextStartPoint.angle = 90.0;
                         }
                         else
                         {
                             nextStartPoint.x = prevSegment.x - forwardAdj;
                             nextStartPoint.y = prevSegment.y - turnEndAdj;
-                            nextStartPoint.angle = 180.0;
+                            nextStartPoint.angle = 270.0;
                         }
                         nextSegmentPoint.x = nextStartPoint.x;
                         nextSegmentPoint.y += prevSegment.y;
+                    }
+                    else if (prevSegment.angle == 90.0)
+                    {
+                        // Heading is +Y.
+                        prevEndPoint.y += turnStartAdj;
+                        if (nextSegment.x > 0.0)
+                        {
+                            nextStartPoint.x = prevSegment.x + turnEndAdj;
+                            nextStartPoint.y = prevSegment.y + forwardAdj;
+                            nextStartPoint.angle = 0.0;
+                        }
+                        else
+                        {
+                            nextStartPoint.x = prevSegment.x - turnEndAdj;
+                            nextStartPoint.y = prevSegment.y + forwardAdj;
+                            nextStartPoint.angle = 180.0;
+                        }
+                        nextSegmentPoint.x += prevSegment.x;
+                        nextSegmentPoint.y = nextStartPoint.y;
+                    }
+                    else if (prevSegment.angle == 270.0)
+                    {
+                        // Heading is -Y.
+                        prevEndPoint.y -= turnStartAdj;
+                        if (nextSegment.x > 0.0)
+                        {
+                            nextStartPoint.x = prevSegment.x + turnEndAdj;
+                            nextStartPoint.y = prevSegment.y - forwardAdj;
+                            nextStartPoint.angle = 0.0;
+                        }
+                        else
+                        {
+                            nextStartPoint.x = prevSegment.x - turnEndAdj;
+                            nextStartPoint.y = prevSegment.y - forwardAdj;
+                            nextStartPoint.angle = 180.0;
+                        }
+                        nextSegmentPoint.x += prevSegment.x;
+                        nextSegmentPoint.y = nextStartPoint.y;
                     }
                     nextSegmentPoint.angle = nextStartPoint.angle;
 
@@ -536,8 +536,8 @@ public class TrcGridDrive
      */
     private boolean willTurn(TrcPose2D prevSegment, TrcPose2D nextSegment)
     {
-        return (nextSegment.x != 0.0 && (prevSegment.angle == 0.0 || prevSegment.angle == 180.0)) ||
-               (nextSegment.y != 0.0 && (prevSegment.angle == 90.0 || prevSegment.angle == 270.0));
+        return (nextSegment.y != 0.0 && (prevSegment.angle == 0.0 || prevSegment.angle == 180.0)) ||
+               (nextSegment.x != 0.0 && (prevSegment.angle == 90.0 || prevSegment.angle == 270.0));
     }   //willTurn
 
 }   //class TrcGridDrive

@@ -39,8 +39,10 @@ import trclib.dataprocessor.TrcUtil;
 
 /**
  * This class implements a 2D pose object that represents the positional and orientation state of a robot
- * or a coordinate frame on a flat playing field. It follows the TrcLib convention: X positive is Right,
- * Y positive is Forward, and angles increase Clockwise (CW) Positive.
+ * or a coordinate frame on a flat playing field. It follows the WPILib convention: X positive is Forward,
+ * Y positive is Left, and angles are counter-clockwise (CCW) positive, 0 along +X. Positions are in inches and
+ * angles in degrees. The angle is always the orientation of the pose (e.g. a heading), never the direction to the
+ * position: compute a bearing from x and y (atan2(y, x)).
  */
 public class TrcPose2D
 {
@@ -326,7 +328,7 @@ public class TrcPose2D
     public TrcPose2D translatePose(double xOffset, double yOffset)
     {
         RealVector offset = TrcUtil.createVector(xOffset, yOffset);
-        RealVector rotatedOffset = TrcUtil.rotateCW(offset, angle);
+        RealVector rotatedOffset = TrcUtil.rotateCCW(offset, angle);
         return new TrcPose2D(x + rotatedOffset.getEntry(0), y + rotatedOffset.getEntry(1), angle);
     }   //translatePose
 
@@ -339,7 +341,7 @@ public class TrcPose2D
      */
     public TrcPose2D rotate(double rotationAngle)
     {
-        RealVector rotatedPos = TrcUtil.rotateCW(toPosVector(), rotationAngle);
+        RealVector rotatedPos = TrcUtil.rotateCCW(toPosVector(), rotationAngle);
         return new TrcPose2D(rotatedPos.getEntry(0), rotatedPos.getEntry(1), angle);
     }   //rotate
 
@@ -353,7 +355,7 @@ public class TrcPose2D
      */
     public TrcPose2D rotatePose(double rotationAngle)
     {
-        RealVector rotatedPos = TrcUtil.rotateCW(toPosVector(), rotationAngle);
+        RealVector rotatedPos = TrcUtil.rotateCCW(toPosVector(), rotationAngle);
         return new TrcPose2D(rotatedPos.getEntry(0), rotatedPos.getEntry(1), angle + rotationAngle);
     }   //roatePose
 
@@ -366,7 +368,7 @@ public class TrcPose2D
      */
     public TrcPose2D addRelativePose(TrcPose2D relativePose)
     {
-        RealVector rotatedRelativePos = TrcUtil.rotateCW(relativePose.toPosVector(), angle);
+        RealVector rotatedRelativePos = TrcUtil.rotateCCW(relativePose.toPosVector(), angle);
         return new TrcPose2D(
             x + rotatedRelativePos.getEntry(0), y + rotatedRelativePos.getEntry(1), angle + relativePose.angle);
     }   //addRelativePose
@@ -382,7 +384,7 @@ public class TrcPose2D
     public TrcPose2D relativeTo(TrcPose2D pose, boolean transformAngle)
     {
         RealVector delta = TrcUtil.createVector(this.x - pose.x, this.y - pose.y);
-        RealVector relativePos = TrcUtil.rotateCW(delta, -pose.angle);
+        RealVector relativePos = TrcUtil.rotateCCW(delta, -pose.angle);
         double relativeAngle = transformAngle? this.angle - pose.angle: this.angle;
         return new TrcPose2D(relativePos.getEntry(0), relativePos.getEntry(1), relativeAngle);
     }   //relativeTo
@@ -407,7 +409,7 @@ public class TrcPose2D
     public TrcPose2D inverse()
     {
         double inverseAngle = -angle;
-        RealVector inversePos = TrcUtil.rotateCW(toPosVector().mapMultiply(-1.0), inverseAngle);
+        RealVector inversePos = TrcUtil.rotateCCW(toPosVector().mapMultiply(-1.0), inverseAngle);
         return new TrcPose2D(inversePos.getEntry(0), inversePos.getEntry(1), inverseAngle);
     }   //inverse
 

@@ -60,8 +60,8 @@ import trclib.timer.TrcTimer;
  *       slipping, which is a different load than driving straight. A swerve module strafes like it drives
  *       straight, only steered 90 degrees, so a strafe would repeat the straight test.</li>
  *   <li>All tests use one clear line in front of the robot: every run goes forward first and comes back. Before
- *       the strafe test, the robot turns 90 degrees to the left of its start heading, so its right side faces down
- *       the line and the first strafe run (to the right) goes down the line too; after the strafe test, it turns
+ *       the strafe test, the robot turns 90 degrees to the right of its start heading, so its left side faces down
+ *       the line and the first strafe run (to the left) goes down the line too; after the strafe test, it turns
  *       back to its start heading. These turns go slowly at a fixed voltage and stop when the
  *       heading reaches the target, so they don't need a tuned turn PID (the drive base PIDs are tuned after this
  *       characterization). Being a few degrees off only moves the robot a little to the side of the line.</li>
@@ -683,8 +683,8 @@ public class CmdDriveCharacterization extends TrcCommand
 
                         if (nextTest == TestType.Strafe && prevTest != TestType.Strafe)
                         {
-                            // Heading is clockwise positive: -90 turns the robot left, so a strafe to the right goes
-                            // the way the robot faced at the start.
+                            // Heading is counter-clockwise positive: -90 turns the robot right, so a strafe to the
+                            // left goes the way the robot faced at the start.
                             targetHeading = startHeading - 90.0;
                             nextState = State.START_TURN;
                         }
@@ -779,7 +779,7 @@ public class CmdDriveCharacterization extends TrcCommand
             case Straight:
                 if (holonomic)
                 {
-                    driveBase.holonomicDrive(0.0, power, 0.0);
+                    driveBase.holonomicDrive(power, 0.0, 0.0);
                 }
                 else
                 {
@@ -788,7 +788,7 @@ public class CmdDriveCharacterization extends TrcCommand
                 break;
 
             case Strafe:
-                driveBase.holonomicDrive(power, 0.0, 0.0);
+                driveBase.holonomicDrive(0.0, power, 0.0);
                 break;
 
             case Turn:
@@ -798,7 +798,8 @@ public class CmdDriveCharacterization extends TrcCommand
                 }
                 else
                 {
-                    driveBase.tankDrive(power, -power);
+                    // Positive power turns counter-clockwise (increases the heading).
+                    driveBase.tankDrive(-power, power);
                 }
                 break;
         }

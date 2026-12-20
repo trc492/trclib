@@ -835,8 +835,8 @@ public class TrcShooter implements TrcExclusiveSubsystem
                 TrcPose2D compensation = new TrcPose2D(-dx, -dy, -dthetaDeg);
                 TrcPose2D adjustedPose;
 
-                // Rotate point (origX, origY) by -dtheta (counter the robot's rotation)
-                double dthetaRad = Math.toRadians(dthetaDeg);
+                // Rotate point (origX, origY) by -dtheta (counter the robot's counter-clockwise rotation)
+                double dthetaRad = -Math.toRadians(dthetaDeg);
                 double cosTheta = Math.cos(dthetaRad);
                 double sinTheta = Math.sin(dthetaRad);
                 double rotatedX = origTargetPose.x * cosTheta - origTargetPose.y * sinTheta;
@@ -856,8 +856,9 @@ public class TrcShooter implements TrcExclusiveSubsystem
                     double dirY = adjustedPose.y / distance;
                     // Tangential velocity due to robot rotation at the turret location
                     double omegaRadPerSec = Math.toRadians(omegaDeg);
-                    double vTangX =  omegaRadPerSec * turretOffsetY;     // forward offset → +X on CW
-                    double vTangY = -omegaRadPerSec * turretOffsetX;     // right offset   → -Y on CW
+                    // omega x r with omega counter-clockwise positive: (-omega*ry, omega*rx).
+                    double vTangX = -omegaRadPerSec * turretOffsetY;
+                    double vTangY =  omegaRadPerSec * turretOffsetX;
                     double effectiveVx = robotVel.x + vTangX;
                     double effectiveVy = robotVel.y + vTangY;
                     state.vRobotRadial = effectiveVx * dirX + effectiveVy * dirY;

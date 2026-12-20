@@ -82,9 +82,9 @@ public class TrcMecanumDrive extends TrcSimpleDrive
      *
      * @param owner     specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                  ownership aware.
-     * @param xPower    specifies the x power.
-     * @param yPower    specifies the y power.
-     * @param turnPower specifies the rotating power.
+     * @param xPower    specifies the x power (forward positive).
+     * @param yPower    specifies the y power (left positive).
+     * @param turnPower specifies the rotating power (counter-clockwise positive).
      * @param gyroAngle specifies the gyro angle to maintain for field relative drive. DO NOT use this with inverted.
      * @param driveTime specifies the amount of time in seconds after which the drive base will stop.
      * @param event     specifies the event to signal when driveTime has expired, can be null if not provided.
@@ -109,10 +109,11 @@ public class TrcMecanumDrive extends TrcSimpleDrive
             yPower = TrcUtil.clipRange(yPower);
             turnPower = TrcUtil.clipRange(turnPower);
 
+            // Field relative: rotate the field direction into the robot frame (by -gyroAngle).
             double cosA = Math.cos(Math.toRadians(gyroAngle != null? gyroAngle: 0.0));
             double sinA = Math.sin(Math.toRadians(gyroAngle != null? gyroAngle: 0.0));
-            double x1 = xPower*cosA - yPower*sinA;
-            double y1 = xPower*sinA + yPower*cosA;
+            double x1 = xPower*cosA + yPower*sinA;
+            double y1 = -xPower*sinA + yPower*cosA;
 
             if (gyroAngle == null && isGyroAssistEnabled())
             {
@@ -133,10 +134,11 @@ public class TrcMecanumDrive extends TrcSimpleDrive
             }
 
             double[] wheelPowers = new double[4];
-            wheelPowers[MotorIndex.FrontLeft.value] = x1 + y1 + turnPower;
-            wheelPowers[MotorIndex.FrontRight.value] = -x1 + y1 - turnPower;
-            wheelPowers[MotorIndex.BackLeft.value] = -x1 + y1 + turnPower;
-            wheelPowers[MotorIndex.BackRight.value] = x1 + y1 - turnPower;
+            // x1 forward, y1 left, turnPower counter-clockwise.
+            wheelPowers[MotorIndex.FrontLeft.value] = x1 - y1 - turnPower;
+            wheelPowers[MotorIndex.FrontRight.value] = x1 + y1 + turnPower;
+            wheelPowers[MotorIndex.BackLeft.value] = x1 + y1 - turnPower;
+            wheelPowers[MotorIndex.BackRight.value] = x1 - y1 + turnPower;
             TrcUtil.normalizeInPlace(wheelPowers);
 
             TrcMotor motor;
@@ -185,30 +187,31 @@ public class TrcMecanumDrive extends TrcSimpleDrive
         TrcOdometrySensor.Odometry[] prevOdometries, TrcOdometrySensor.Odometry[] currOdometries)
     {
         //
-        // Call super class to get Y and turn data.
+        // Call super class to get X (forward) and turn data.
         //
         Odometry delta = super.getOdometryDelta(prevOdometries, currOdometries);
 
-        delta.position.x = xScale * TrcUtil.average(
-            currOdometries[MotorIndex.FrontLeft.value].currPos
-            - prevOdometries[MotorIndex.FrontLeft.value].currPos,
-            currOdometries[MotorIndex.BackRight.value].currPos
-            - prevOdometries[MotorIndex.BackRight.value].currPos,
-            -(currOdometries[MotorIndex.FrontRight.value].currPos
-                - prevOdometries[MotorIndex.FrontRight.value].currPos),
-            -(currOdometries[MotorIndex.BackLeft.value].currPos
-                - prevOdometries[MotorIndex.BackLeft.value].currPos));
+        // Strafing left: front right and back left wheels forward, front left and back right wheels backward.
+        delta.position.y = yScale * TrcUtil.average(
+            currOdometries[MotorIndex.FrontRight.value].currPos
+            - prevOdometries[MotorIndex.FrontRight.value].currPos,
+            currOdometries[MotorIndex.BackLeft.value].currPos
+            - prevOdometries[MotorIndex.BackLeft.value].currPos,
+            -(currOdometries[MotorIndex.FrontLeft.value].currPos
+                - prevOdometries[MotorIndex.FrontLeft.value].currPos),
+            -(currOdometries[MotorIndex.BackRight.value].currPos
+                - prevOdometries[MotorIndex.BackRight.value].currPos));
 
-        delta.velocity.x = xScale * TrcUtil.average(
-            currOdometries[MotorIndex.FrontLeft.value].velocity,
-            currOdometries[MotorIndex.BackRight.value].velocity,
-            -currOdometries[MotorIndex.FrontRight.value].velocity,
-            -currOdometries[MotorIndex.BackLeft.value].velocity);
+        delta.velocity.y = yScale * TrcUtil.average(
+            currOdometries[MotorIndex.FrontRight.value].velocity,
+            currOdometries[MotorIndex.BackLeft.value].velocity,
+            -currOdometries[MotorIndex.FrontLeft.value].velocity,
+            -currOdometries[MotorIndex.BackRight.value].velocity);
 
-        if (Math.abs(delta.velocity.x) > stallVelThreshold)
+        if (Math.abs(delta.velocity.y) > stallVelThreshold)
         {
             // reset stall start time to current time if drive base has movement.
-            // Note: y movement is taken care of by the superclass TrcSimpleDrive.
+            // Note: x movement is taken care of by the superclass TrcSimpleDrive.
             stallStartTime = TrcTimer.getCurrentTime();
         }
 

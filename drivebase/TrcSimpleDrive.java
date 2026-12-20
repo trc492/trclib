@@ -141,17 +141,6 @@ public class TrcSimpleDrive extends TrcDriveBase
         this(null, leftMotor, rightMotor);
     }   //TrcSimpleDrive
 
-    // CodeReview: Please explain what is this method for? Nobody is calling it. Why divide yScale by wheel base width?
-    /**
-     * This method sets the wheel base width of the robot drive base.
-     *
-     * @param width specifies the wheel base width.
-     */
-    public void setWheelBaseWidth(double width)
-    {
-        setOdometryScales(xScale, yScale, yScale / width);
-    }   //setWheelBaseWidth
-
     /**
      * This method inverts direction of a given motor in the drive train.
      *
@@ -201,14 +190,15 @@ public class TrcSimpleDrive extends TrcDriveBase
 
             if (isGyroAssistEnabled())
             {
-                double assistPower = getGyroAssistPower((leftPower - rightPower)/2.0);
-                leftPower += assistPower;
-                rightPower -= assistPower;
+                // Turn power and gyro assist power are counter-clockwise positive (left side slower).
+                double assistPower = getGyroAssistPower((rightPower - leftPower)/2.0);
+                leftPower -= assistPower;
+                rightPower += assistPower;
             }
 
             if (isAntiTippingEnabled())
             {
-                double antiTippingPower = getAntiTippingPower(false);
+                double antiTippingPower = getAntiTippingPower(true);
                 leftPower += antiTippingPower;
                 rightPower += antiTippingPower;
             }
@@ -226,49 +216,13 @@ public class TrcSimpleDrive extends TrcDriveBase
                 stallStartTime = 0;
             }
 
-            double wheelPower;
-            TrcMotor motor;
-
-            motor = motors[MotorIndex.FrontLeft.value];
-            if (motor != null)
+            // The drive base has 2, 4 or 6 motors; even motor indices are on the left side (see MotorIndex).
+            for (int i = 0; i < motors.length; i++)
             {
-                wheelPower = leftPower;
-                setWheelPower(motor, wheelPower);
-            }
-
-            motor = motors[MotorIndex.FrontRight.value];
-            if (motor != null)
-            {
-                wheelPower = rightPower;
-                setWheelPower(motor, wheelPower);
-            }
-
-            motor = motors[MotorIndex.BackLeft.value];
-            if (motor != null)
-            {
-                wheelPower = leftPower;
-                setWheelPower(motor, wheelPower);
-            }
-
-            motor = motors[MotorIndex.BackRight.value];
-            if (motor != null)
-            {
-                wheelPower = rightPower;
-                setWheelPower(motor, wheelPower);
-            }
-
-            motor = motors[MotorIndex.CenterLeft.value];
-            if (motor != null)
-            {
-                wheelPower = leftPower;
-                setWheelPower(motor, wheelPower);
-            }
-
-            motor = motors[MotorIndex.CenterRight.value];
-            if (motor != null)
-            {
-                wheelPower = rightPower;
-                setWheelPower(motor, wheelPower);
+                if (motors[i] != null)
+                {
+                    setWheelPower(motors[i], i % 2 == 0? leftPower: rightPower);
+                }
             }
             setDriveTime(owner, driveTime, event);
         }
@@ -317,16 +271,17 @@ public class TrcSimpleDrive extends TrcDriveBase
         lVel /= motorsPerSide;
         rVel /= motorsPerSide;
 
-        delta.position.x = 0.0;
-        delta.position.y = (lPos + rPos)/2 * yScale;
+        delta.position.x = (lPos + rPos)/2 * xScale;
+        delta.position.y = 0.0;
 
-        delta.velocity.x = 0.0;
-        delta.velocity.y = (lVel + rVel)/2 * yScale;
+        delta.velocity.x = (lVel + rVel)/2 * xScale;
+        delta.velocity.y = 0.0;
 
-        delta.position.angle = (lPos - rPos)/2 * angleScale;
-        delta.velocity.angle = (lVel - rVel)/2 * angleScale;
+        // Counter-clockwise positive: turning left moves the right side forward.
+        delta.position.angle = (rPos - lPos)/2 * angleScale;
+        delta.velocity.angle = (rVel - lVel)/2 * angleScale;
 
-        if (Math.abs(delta.velocity.y) > stallVelThreshold)
+        if (Math.abs(delta.velocity.x) > stallVelThreshold)
         {
             // reset stall start time to current time if drive base has movement.
             stallStartTime = TrcTimer.getCurrentTime();

@@ -595,13 +595,13 @@ public class TrcUtil
      * Convert a point from a polar coordinate system to a cartesian coordinate system.
      *
      * @param r     Magnitude of vector
-     * @param theta Direction of vector, in degrees clockwise from 0 (+y)
+     * @param theta Direction of vector, in degrees counter-clockwise from 0 (+x)
      * @return Vector in a cartesian coordinate system representing the same point.
      */
     public static RealVector polarToCartesian(double r, double theta)
     {
         double thetaRad = Math.toRadians(theta);
-        return MatrixUtils.createRealVector(new double[] { r * Math.sin(thetaRad), r * Math.cos(thetaRad) });
+        return MatrixUtils.createRealVector(new double[] { r * Math.cos(thetaRad), r * Math.sin(thetaRad) });
     }   //polarToCartesian
 
     /**

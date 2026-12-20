@@ -157,8 +157,9 @@ public class TrcSwerveModule
     }   //doneZeroCalibrate
 
     /**
-     * This method inverts the steer direction. This is mainly for dealing with CTRE FusedCANcoder/SyncCANcoder modes
-     * where it is doing CCW+ and we are doing CW+.
+     * This method inverts the steer direction, for a steer motor whose positive direction is clockwise (steer angles
+     * are counter-clockwise positive, as WPILib; CTRE FusedCANcoder/SyncCANcoder modes are already counter-clockwise
+     * positive).
      *
      * @param inverted specifies true to invert steer direction, false otherwise.
      */

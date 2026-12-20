@@ -429,7 +429,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
 
             // The pan limits come from the shooter's pan params.
             double panAngle = shooter.adjustPanAngleToAvoidCrossover(
-                Math.toDegrees(Math.atan2(targetPose.x, targetPose.y)));
+                Math.toDegrees(Math.atan2(targetPose.y, targetPose.x)));
             boolean panAngleValid = params.panAngleValidSupplier == null || params.panAngleValidSupplier.getAsBoolean();
             // No pan angle without a valid pan angle, the flywheel and tilt still track.
             aimInfo = new TrcShooter.AimInfo(
@@ -627,7 +627,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
             new TrcShooter.AimInfo(
                 shootParams != null? shootParams.outputs[params.flywheelColumn]: Double.NaN,
                 null,
-                Math.toDegrees(Math.atan2(targetPose.x, targetPose.y)),
+                Math.toDegrees(Math.atan2(targetPose.y, targetPose.x)),
                 shootParams != null? shootParams.outputs[params.tiltColumn]: Double.NaN),
             shootParams != null? shootParams.outputs[params.tofColumn]: Double.NaN);
     }   //getTargetInfo

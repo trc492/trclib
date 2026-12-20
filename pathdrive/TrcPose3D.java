@@ -44,12 +44,14 @@ import trclib.dataprocessor.TrcUtil;
 /**
  * This class implements a 3D pose object that represents the positional and orientation state of an object.
  *
- * <p>The TRC coordinate convention is:
+ * <p>It follows the WPILib convention (positions in inches, angles in degrees):
  * <ul>
- * <li>X rotation: pitch</li>
- * <li>Y rotation: roll</li>
- * <li>Z rotation: yaw</li>
- * <li>Yaw is clockwise-positive</li>
+ * <li>X forward, Y left, Z up</li>
+ * <li>Roll: rotation about the X axis</li>
+ * <li>Pitch: rotation about the Y axis (positive tilts the X axis down)</li>
+ * <li>Yaw: rotation about the Z axis, counter-clockwise positive</li>
+ * <li>Rotation order as WPILib Rotation3d: roll about X, then pitch about Y, then yaw about Z, all about the fixed
+ *     axes</li>
  * </ul>
  */
 public class TrcPose3D
@@ -57,9 +59,9 @@ public class TrcPose3D
     public double x;
     public double y;
     public double z;
-    public double pitch; // Rotation around X-axis.
-    public double roll;  // Rotation around Y-axis.
-    public double yaw;   // Rotation around Z-axis, clockwise-positive.
+    public double roll;  // Rotation around X-axis.
+    public double pitch; // Rotation around Y-axis.
+    public double yaw;   // Rotation around Z-axis, counter-clockwise positive.
 
     /**
      * Constructor: Create an instance of the object.
@@ -67,24 +69,24 @@ public class TrcPose3D
      * @param x specifies the x component of the pose.
      * @param y specifies the y component of the pose.
      * @param z specifies the z component of the pose.
-     * @param pitch specifies the pitch angle (rotation about the X axis).
-     * @param roll specifies the roll angle (rotation about the Y axis).
-     * @param yaw specifies the yaw angle (rotation about the Z axis).
+     * @param roll specifies the roll angle (rotation about the X axis) in degrees.
+     * @param pitch specifies the pitch angle (rotation about the Y axis) in degrees.
+     * @param yaw specifies the yaw angle (rotation about the Z axis) in degrees.
      */
-    public TrcPose3D(double x, double y, double z, double pitch, double roll, double yaw)
+    public TrcPose3D(double x, double y, double z, double roll, double pitch, double yaw)
     {
         this.x = x;
         this.y = y;
         this.z = z;
-        this.pitch = pitch;
         this.roll = roll;
+        this.pitch = pitch;
         this.yaw = yaw;
     }   //TrcPose3D
 
     /**
      * Constructor: Create an instance of the object.
      *
-     * @param data specifies an array with 6 elements: x, y, z, pitch, roll, and yaw.
+     * @param data specifies an array with 6 elements: x, y, z, roll, pitch, and yaw.
      */
     public TrcPose3D(double[] data)
     {
@@ -115,7 +117,7 @@ public class TrcPose3D
     public String toString()
     {
         return "(x=" + x + ",y=" + y + ",z=" + z +
-               ",pitch=" + pitch + ",roll=" + roll + ",yaw=" + yaw + ")";
+               ",roll=" + roll + ",pitch=" + pitch + ",yaw=" + yaw + ")";
     }   //toString
 
     /**
@@ -158,11 +160,11 @@ public class TrcPose3D
                 double x = Double.parseDouble(tokens[0].trim());
                 double y = Double.parseDouble(tokens[1].trim());
                 double z = Double.parseDouble(tokens[2].trim());
-                double pitch = Double.parseDouble(tokens[3].trim());
-                double roll = Double.parseDouble(tokens[4].trim());
+                double roll = Double.parseDouble(tokens[3].trim());
+                double pitch = Double.parseDouble(tokens[4].trim());
                 double yaw = Double.parseDouble(tokens[5].trim());
 
-                poseList.add(new TrcPose3D(x, y, z, pitch, roll, yaw));
+                poseList.add(new TrcPose3D(x, y, z, roll, pitch, yaw));
             }
 
             return poseList.toArray(new TrcPose3D[0]);
@@ -219,8 +221,8 @@ public class TrcPose3D
         return Double.compare(pose.x, x) == 0 &&
                Double.compare(pose.y, y) == 0 &&
                Double.compare(pose.z, z) == 0 &&
-               Double.compare(pose.pitch, pitch) == 0 &&
                Double.compare(pose.roll, roll) == 0 &&
+               Double.compare(pose.pitch, pitch) == 0 &&
                Double.compare(pose.yaw, yaw) == 0;
     }   //equals
 
@@ -232,7 +234,7 @@ public class TrcPose3D
     @Override
     public int hashCode()
     {
-        return Objects.hash(x, y, z, pitch, roll, yaw);
+        return Objects.hash(x, y, z, roll, pitch, yaw);
     }   //hashCode
 
     /**
@@ -243,7 +245,7 @@ public class TrcPose3D
     @Override
     public TrcPose3D clone()
     {
-        return new TrcPose3D(this.x, this.y, this.z, this.pitch, this.roll, this.yaw);
+        return new TrcPose3D(this.x, this.y, this.z, this.roll, this.pitch, this.yaw);
     }   //clone
 
     /**
@@ -256,8 +258,8 @@ public class TrcPose3D
         this.x = pose.x;
         this.y = pose.y;
         this.z = pose.z;
-        this.pitch = pose.pitch;
         this.roll = pose.roll;
+        this.pitch = pose.pitch;
         this.yaw = pose.yaw;
     }   //setAs
 
@@ -270,19 +272,6 @@ public class TrcPose3D
     {
         return new TrcPose2D(x, y, yaw);
     }   //toTrcPose2D
-
-    /**
-     * Converts this 3D pose to a 2D pose, using the direction of the X/Y position as the 2D heading (bearing).
-     *
-     * <p>Unlike {@link #toTrcPose2D()}, this method does not preserve yaw.
-     * The resulting angle is the bearing from the origin to the position.</p>
-     *
-     * @return a 2D pose containing the X and Y position and its bearing.
-     */
-    public TrcPose2D toTrcPose2DBearing()
-    {
-        return new TrcPose2D(x, y, Math.toDegrees(Math.atan2(x, y)));
-    }   //toTrcPose2DBearing
 
     /**
      * This method returns the positional vector of this pose.
@@ -318,7 +307,7 @@ public class TrcPose3D
      */
     public TrcPose3D add(TrcPose3D pose)
     {
-        return new TrcPose3D(this.x + pose.x, this.y + pose.y, this.z + pose.z, this.pitch, this.roll, this.yaw);
+        return new TrcPose3D(this.x + pose.x, this.y + pose.y, this.z + pose.z, this.roll, this.pitch, this.yaw);
     }   //add
 
     /**
@@ -330,7 +319,7 @@ public class TrcPose3D
      */
     public TrcPose3D subtract(TrcPose3D pose)
     {
-        return new TrcPose3D(this.x - pose.x, this.y - pose.y, this.z - pose.z, this.pitch, this.roll, this.yaw);
+        return new TrcPose3D(this.x - pose.x, this.y - pose.y, this.z - pose.z, this.roll, this.pitch, this.yaw);
     }   //subtract
 
     /**
@@ -340,7 +329,7 @@ public class TrcPose3D
      */
     public TrcPose3D negate()
     {
-        return new TrcPose3D(-this.x, -this.y, -this.z, this.pitch, this.roll, this.yaw);
+        return new TrcPose3D(-this.x, -this.y, -this.z, this.roll, this.pitch, this.yaw);
     }   //negate
 
     /**
@@ -351,7 +340,7 @@ public class TrcPose3D
      */
     public TrcPose3D scale(double factor)
     {
-        return new TrcPose3D(this.x * factor, this.y * factor, this.z * factor, this.pitch, this.roll, this.yaw);
+        return new TrcPose3D(this.x * factor, this.y * factor, this.z * factor, this.roll, this.pitch, this.yaw);
     }   //scale
 
     //
@@ -369,7 +358,7 @@ public class TrcPose3D
     public TrcPose3D translatePose(double xOffset, double yOffset, double zOffset)
     {
         TrcPose3D offsetPose = new TrcPose3D(xOffset, yOffset, zOffset);
-        TrcPose3D rotatedOffset = offsetPose.rotate(this.pitch, this.roll, this.yaw);
+        TrcPose3D rotatedOffset = offsetPose.rotate(this.roll, this.pitch, this.yaw);
 
         return add(rotatedOffset);
     }   //translatePose
@@ -378,33 +367,33 @@ public class TrcPose3D
      * This method rotates this pose's positional coordinate around the world origin.
      * The pose's orientation is unchanged.
      *
-     * @param pitch specifies the rotation angle around the X-axis in degrees.
-     * @param roll specifies the rotation angle around the Y-axis in degrees.
-     * @param yaw specifies the clockwise rotation angle around the Z-axis in degrees.
+     * @param roll specifies the rotation angle around the X-axis in degrees.
+     * @param pitch specifies the rotation angle around the Y-axis in degrees.
+     * @param yaw specifies the counter-clockwise rotation angle around the Z-axis in degrees.
      * @return a new pose with the rotated positional coordinate and unchanged orientation.
      */
-    public TrcPose3D rotate(double pitch, double roll, double yaw)
+    public TrcPose3D rotate(double roll, double pitch, double yaw)
     {
-        Rotation rotation = getRotation(pitch, roll, yaw);
+        Rotation rotation = getRotation(roll, pitch, yaw);
         Vector3D position = new Vector3D(x, y, z);
         Vector3D rotatedPosition = rotation.applyTo(position);
 
         return new TrcPose3D(
-            rotatedPosition.getX(), rotatedPosition.getY(), rotatedPosition.getZ(), this.pitch, this.roll, this.yaw);
+            rotatedPosition.getX(), rotatedPosition.getY(), rotatedPosition.getZ(), this.roll, this.pitch, this.yaw);
     }   //rotate
 
     /**
      * This method rotates this pose around the world origin. Both the positional
      * coordinate and the pose's orientation are rotated by the same amount.
      *
-     * @param pitch specifies the rotation angle around the X-axis in degrees.
-     * @param roll specifies the rotation angle around the Y-axis in degrees.
-     * @param yaw specifies the clockwise rotation angle around the Z-axis in degrees.
+     * @param roll specifies the rotation angle around the X-axis in degrees.
+     * @param pitch specifies the rotation angle around the Y-axis in degrees.
+     * @param yaw specifies the counter-clockwise rotation angle around the Z-axis in degrees.
      * @return a new pose with the rotated positional coordinate and orientation.
      */
-    public TrcPose3D rotatePose(double pitch, double roll, double yaw)
+    public TrcPose3D rotatePose(double roll, double pitch, double yaw)
     {
-        Rotation rotation = getRotation(pitch, roll, yaw);
+        Rotation rotation = getRotation(roll, pitch, yaw);
         Vector3D position = new Vector3D(x, y, z);
         Vector3D rotatedPosition = rotation.applyTo(position);
         TrcPose3D rotatedPose = new TrcPose3D(
@@ -424,7 +413,7 @@ public class TrcPose3D
      */
     public TrcPose3D addRelativePose(TrcPose3D relativePose)
     {
-        TrcPose3D rotatedRelativePose = relativePose.rotate(this.pitch, this.roll, this.yaw);
+        TrcPose3D rotatedRelativePose = relativePose.rotate(this.roll, this.pitch, this.yaw);
         TrcPose3D finalPose = add(rotatedRelativePose);
         Rotation currentRotation = getRotation();
         Rotation relativeRotation = relativePose.getRotation();
@@ -473,8 +462,8 @@ public class TrcPose3D
         }
         else
         {
-            relativePose.pitch = pitch;
             relativePose.roll = roll;
+            relativePose.pitch = pitch;
             relativePose.yaw = yaw;
         }
 
@@ -510,40 +499,38 @@ public class TrcPose3D
     }   //inverse
 
     /**
-     * Converts this pose's TRC pitch, roll and yaw to an Apache Commons Math rotation.
+     * Converts this pose's roll, pitch and yaw to an Apache Commons Math rotation.
      *
      * @return the corresponding Apache rotation.
      */
     private Rotation getRotation()
     {
-        return getRotation(pitch, roll, yaw);
+        return getRotation(roll, pitch, yaw);
     }   //getRotation
 
     /**
-     * Creates an Apache rotation from the specified TRC pitch, roll and yaw angles.
+     * Creates an Apache rotation from the specified roll, pitch and yaw angles.
      *
-     * <p>TRC uses extrinsic XYZ rotations. With Apache Commons Math VECTOR_OPERATOR
-     * semantics, the equivalent Cardan representation is ZYX with the angles supplied
-     * in reverse order. TRC yaw is clockwise-positive, so yaw is negated when converting
-     * to Apache's mathematical counter-clockwise-positive convention.</p>
+     * <p>The angles are extrinsic XYZ rotations (WPILib Rotation3d). With Apache Commons Math VECTOR_OPERATOR
+     * semantics, the equivalent Cardan representation is ZYX with the angles supplied in reverse order.</p>
      *
-     * @param pitch specifies the rotation angle around the X-axis in degrees.
-     * @param roll specifies the rotation angle around the Y-axis in degrees.
-     * @param yaw specifies the clockwise rotation angle around the Z-axis in degrees.
+     * @param roll specifies the rotation angle around the X-axis in degrees.
+     * @param pitch specifies the rotation angle around the Y-axis in degrees.
+     * @param yaw specifies the counter-clockwise rotation angle around the Z-axis in degrees.
      * @return the corresponding Apache rotation.
      */
-    private static Rotation getRotation(double pitch, double roll, double yaw)
+    private static Rotation getRotation(double roll, double pitch, double yaw)
     {
         return new Rotation(
             RotationOrder.ZYX,
             RotationConvention.VECTOR_OPERATOR,
-            Math.toRadians(-yaw),
-            Math.toRadians(roll),
-            Math.toRadians(pitch));
+            Math.toRadians(yaw),
+            Math.toRadians(pitch),
+            Math.toRadians(roll));
     }   //getRotation
 
     /**
-     * Extracts TRC pitch, roll and yaw from an Apache Commons Math rotation.
+     * Extracts roll, pitch and yaw from an Apache Commons Math rotation.
      *
      * @param rotation specifies the Apache rotation.
      */
@@ -551,8 +538,8 @@ public class TrcPose3D
     {
         double[] angles = rotation.getAngles(RotationOrder.ZYX, RotationConvention.VECTOR_OPERATOR);
 
-        pitch = Math.toDegrees(angles[2]);
-        roll = Math.toDegrees(angles[1]);
-        yaw = -Math.toDegrees(angles[0]);
+        roll = Math.toDegrees(angles[2]);
+        pitch = Math.toDegrees(angles[1]);
+        yaw = Math.toDegrees(angles[0]);
     }   //setOrientation
 }   //class TrcPose3D

@@ -60,8 +60,8 @@ public class CmdTimedDrive extends TrcCommand
      * @param driveBase specifies the drive base object.
      * @param delay specifies delay in seconds before timed drive starts. 0 means no delay.
      * @param driveTime specifies the amount of drive time in seconds.
-     * @param xDrivePower specifies the motor power in the X direction.
-     * @param yDrivePower specifies the motor power in the Y direction.
+     * @param xDrivePower specifies the motor power in the X direction (forward).
+     * @param yDrivePower specifies the motor power in the Y direction (left), ignored by a non-holonomic drive base.
      * @param turnPower specifies the motor power for turning.
      */
     public CmdTimedDrive(
@@ -158,7 +158,7 @@ public class CmdTimedDrive extends TrcCommand
                     }
                     else
                     {
-                        driveBase.arcadeDrive(yDrivePower, turnPower, driveTime, event);
+                        driveBase.arcadeDrive(xDrivePower, turnPower, driveTime, event);
                     }
                     sm.waitForEvents(State.DONE, event);
                     break;

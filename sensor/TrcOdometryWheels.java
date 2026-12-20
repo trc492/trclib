@@ -30,52 +30,54 @@ import trclib.timer.TrcTimer;
 
 /**
  * This class implements a platform independent drive base odometry device. A drive base odometry device generally
- * consists of two to five sensors: zero to two for the X-axis, one to two for the Y-axis and one rotational sensor.
- * All sensors must be able to report position as well as velocity data. If the sensor does not provide velocity
- * data natively, it must calculate velocity data by differentiating position data against time. For axis sensors,
- * they must be oriented parallel to the axis and installed tangential to the drive base centroid. They can have an
- * offset from the centroid of the drive base. For X-axis, the front sensor must have a positive offset value, the
- * back sensor must have a negative offset value. For Y-axis, the left sensor must have a positive offset value, the
- * right sensor must have a negative offset value. Some typical configurations are listed below.
+ * consists of two to five sensors: one to two for the X-axis (forward), zero to two for the Y-axis (left) and one
+ * rotational sensor. All sensors must be able to report position as well as velocity data. If the sensor does not
+ * provide velocity data natively, it must calculate velocity data by differentiating position data against time. For
+ * axis sensors, they must be oriented parallel to the axis and installed tangential to the drive base centroid. They
+ * can have an offset from the centroid of the drive base. For X-axis, the right sensor must have a positive offset
+ * value, the left sensor must have a negative offset value. For Y-axis, the front sensor must have a positive offset
+ * value, the back sensor must have a negative offset value (with the heading counter-clockwise positive, a positive
+ * offset is where turning counter-clockwise moves the sensor in its positive direction). Some typical configurations
+ * are listed below.
  * <p>
  * Configuration 1:
- * This configuration has 2 sensors: one for Y-axis and one for rotation. The Y-axis sensor is most likely an encoder
- * on passive omni-wheels installed parallel to the Y-axis. The angle sensor is most likely a gyro. This configuration
- * does not support holonomic drive base since it doesn't provide X odometry. The Y sensor is typically installed
+ * This configuration has 2 sensors: one for X-axis and one for rotation. The X-axis sensor is most likely an encoder
+ * on passive omni-wheels installed parallel to the X-axis. The angle sensor is most likely a gyro. This configuration
+ * does not support holonomic drive base since it doesn't provide Y odometry. The X sensor is typically installed
  * inline with either the left or the right wheels and tangential to the centroid of the drive base.
  * </p>
  * <p>
  * Configuration 2:
  * This configuration has 3 sensors: one for X-axis, one for Y-axis and one for rotation. The X and Y sensors are most
  * likely encoders on passive omni-wheels installed parallel to the X and Y axes respectively. The angle sensor is
- * most likely a gyro. This configuration can support holonomic drive base. The Y sensor is typically installed
- * inline with either the left or the right wheels and tangential to the drive base centroid. The X sensor is
+ * most likely a gyro. This configuration can support holonomic drive base. The X sensor is typically installed
+ * inline with either the left or the right wheels and tangential to the drive base centroid. The Y sensor is
  * typically installed on the front or the back of the drive base tangential to the centroid of the drive base.
  * </p>
  * <p>
  * Configuration 3:
- * This configuration also has 3 sensors: two for Y-axis and one for rotation. The Y sensors are most likely encoders
- * on passive omni-wheels installed parallel to the Y axis. The angle sensor is most likely a gyro. This configuration
- * does not support holonomic drive base since it doesn't provide X odometry. The two Y sensors are typically
+ * This configuration also has 3 sensors: two for X-axis and one for rotation. The X sensors are most likely encoders
+ * on passive omni-wheels installed parallel to the X axis. The angle sensor is most likely a gyro. This configuration
+ * does not support holonomic drive base since it doesn't provide Y odometry. The two X sensors are typically
  * installed on the left and right sides of the drive base equidistant to the centroid most likely inline with the
  * left and right wheels and tangential to the centroid of the drive base.
  * </p>
  * <p>
  * Configuration 4:
- * This configuration has 4 sensors: one for X-axis, two for Y-axis and one for rotation. The three axes sensors are
+ * This configuration has 4 sensors: two for X-axis, one for Y-axis and one for rotation. The three axes sensors are
  * most likely encoders on passive omni-wheels installed parallel to the X and Y axes respectively. The angle sensor
- * is most likely a gyro. This configuration can support holonomic drive base. The two Y sensors are typically
+ * is most likely a gyro. This configuration can support holonomic drive base. The two X sensors are typically
  * installed on the left and right sides of the drive base equidistant to the centroid most likely inline with the
- * left and right wheels and tangential to the centroid of the drive base. The X sensor is typically installed on
+ * left and right wheels and tangential to the centroid of the drive base. The Y sensor is typically installed on
  * the front or the back of the drive base and tangential to the centroid of the drive base.
  * </p>
  * <p>
  * Configuration 5:
  * This configuration has 5 sensors: two for X-axis, two for Y-axis and one for rotation. The four axes sensors are
  * most likely encoders on passive omni-wheels installed parallel to the X and Y axes respectively. The angle sensor
- * is most likely a gyro. This configuration can support holonmic drive base. The two Y sensors are typically
+ * is most likely a gyro. This configuration can support holonmic drive base. The two X sensors are typically
  * installed on the left and right sides of the drive base equidistant to the centroid most likely inline with the
- * left and right wheels and tangential to the centroid of the drive base. The two X sensors are typically installed
+ * left and right wheels and tangential to the centroid of the drive base. The two Y sensors are typically installed
  * on the front or the back of the drive base equidistant to the centroid and tangential to the centroid of the drive
  * base.
  * </p>
@@ -93,8 +95,6 @@ public class TrcOdometryWheels
         final TrcOdometrySensor sensor;
         // Parallel offset of the axis wheel from wheel base centroid.
         final double axisOffset;
-        // Clockwise angle offset in radians of the axis wheel from the tangent of the wheel base circle.
-        final double angleOffset;
         private TrcOdometrySensor.Odometry odometry = null;
 
         /**
@@ -104,16 +104,13 @@ public class TrcOdometryWheels
          * @param parallelOffset specifies the distance offset of the line parallel to the odometry wheel from the
          *        wheel base centroid.
          * @param orthogonalOffset specifies the distance offset of the line orthogonal to the odometry wheel from
-         *        wheel base centroid.
+         *        wheel base centroid. It doesn't affect the odometry: a turn moves the wheel along its own direction by
+         *        the turn angle times the parallel offset only.
          */
         public AxisSensor(TrcOdometrySensor sensor, double parallelOffset, double orthogonalOffset)
         {
             this.sensor = sensor;
-            // angle of the line parallel to the odometry wheel from the tangent of the turning circle. If the odometry
-            // wheel is tangent to the turning circle, angleOffset is 0 degree.
-            this.angleOffset = Math.atan(orthogonalOffset/parallelOffset);
-            // axisOffset is the parallel offset adjusted by the angle offset.
-            this.axisOffset = parallelOffset / Math.cos(angleOffset);
+            this.axisOffset = parallelOffset;
         }   //AxisSensor
 
         /**
@@ -147,7 +144,6 @@ public class TrcOdometryWheels
         {
             return "(" + sensor +
                    ": axisOffset=" + axisOffset +
-                   ", angleOffset=" + angleOffset +
                    ", odometry=" + odometry + ")";
         }   //toString
 
@@ -166,15 +162,15 @@ public class TrcOdometryWheels
     /**
      * Constructor: Create an instance of the object. This is typically used for configuration 5.
      *
-     * @param xSensors specifies an array of Odometry sensors for the X-axis.
-     * @param ySensors specifies an array of Odometry sensors for the Y-axis.
+     * @param xSensors specifies an array of Odometry sensors for the X-axis (forward).
+     * @param ySensors specifies an array of Odometry sensors for the Y-axis (left), null if none.
      * @param angleSensor specifies the Odometry sensor for rotation.
      */
     public TrcOdometryWheels(AxisSensor[] xSensors, AxisSensor[] ySensors, TrcOdometrySensor angleSensor)
     {
-        if (ySensors == null || angleSensor == null || ySensors.length < 1)
+        if (xSensors == null || angleSensor == null || xSensors.length < 1)
         {
-            throw new IllegalArgumentException("Must have at least one Y and an angle sensor.");
+            throw new IllegalArgumentException("Must have at least one X and an angle sensor.");
         }
 
         this.tracer = new TrcDbgTrace();
@@ -184,67 +180,66 @@ public class TrcOdometryWheels
         //
         // Hardware reset all odometry sensors.
         //
-        if (xSensors != null)
-        {
-            for (AxisSensor s: xSensors)
-            {
-                s.sensor.resetOdometry(true);
-            }
-        }
-
-        for (AxisSensor s: ySensors)
+        for (AxisSensor s: xSensors)
         {
             s.sensor.resetOdometry(true);
         }
 
+        if (ySensors != null)
+        {
+            for (AxisSensor s: ySensors)
+            {
+                s.sensor.resetOdometry(true);
+            }
+        }
         angleSensor.resetOdometry(true);
     }   //TrcOdometryWheels
 
     /**
      * Constructor: Create an instance of the object. This is typically used for configuration 4.
      *
-     * @param xSensor specifies an Odometry sensors for the X-axis.
-     * @param ySensors specifies an array of Odometry sensors for the Y-axis.
+     * @param xSensors specifies an array of Odometry sensors for the X-axis (forward).
+     * @param ySensor specifies an Odometry sensors for the Y-axis (left).
      * @param angleSensor specifies the Odometry sensor for rotation.
      */
-    public TrcOdometryWheels(AxisSensor xSensor, AxisSensor[] ySensors, TrcOdometrySensor angleSensor)
+    public TrcOdometryWheels(AxisSensor[] xSensors, AxisSensor ySensor, TrcOdometrySensor angleSensor)
     {
-        this(new AxisSensor[] {xSensor}, ySensors, angleSensor);
+        this(xSensors, new AxisSensor[] {ySensor}, angleSensor);
     }   //TrcOdometryWheels
 
     /**
      * Constructor: Create an instance of the object. This is typically used for configuration 3.
      *
-     * @param ySensors specifies an array of Odometry sensors for the Y-axis.
+     * @param xSensors specifies an array of Odometry sensors for the X-axis (forward).
      * @param angleSensor specifies the Odometry sensor for rotation.
      */
-    public TrcOdometryWheels(AxisSensor[] ySensors, TrcOdometrySensor angleSensor)
+    public TrcOdometryWheels(AxisSensor[] xSensors, TrcOdometrySensor angleSensor)
     {
-        this((AxisSensor[])null, ySensors, angleSensor);
+        this(xSensors, (AxisSensor[])null, angleSensor);
     }   //TrcOdometryWheels
 
     /**
      * Constructor: Create an instance of the object. This is typically use for configuration 2.
      *
-     * @param xSensor specifies an Odometry sensors for the X-axis.
-     * @param ySensor specifies an Odometry sensors for the Y-axis.
+     * @param xSensor specifies an Odometry sensors for the X-axis (forward).
+     * @param ySensor specifies an Odometry sensors for the Y-axis (left).
      * @param angleSensor specifies the Odometry sensor for rotation.
      */
     public TrcOdometryWheels(AxisSensor xSensor, AxisSensor ySensor, TrcOdometrySensor angleSensor)
     {
         this(new AxisSensor[] {xSensor}, new AxisSensor[] {ySensor}, angleSensor);
-    }   //TrcDriveBaseOdometry
+    }   //TrcOdometryWheels
 
     /**
      * Constructor: Create an instance of the object. This is typically use for configuration 1.
      *
-     * @param ySensor specifies an Odometry sensors for the Y-axis.
+     * @param xSensor specifies an Odometry sensors for the X-axis (forward).
      * @param angleSensor specifies the Odometry sensor for rotation.
      */
-    public TrcOdometryWheels(AxisSensor ySensor, TrcOdometrySensor angleSensor)
+    public TrcOdometryWheels(AxisSensor xSensor, TrcOdometrySensor angleSensor)
     {
-        this((AxisSensor[])null, new AxisSensor[] {ySensor}, angleSensor);
-    }   //TrcDriveBaseOdometry
+        this(new AxisSensor[] {xSensor}, (AxisSensor[])null, angleSensor);
+    }   //TrcOdometryWheels
 
     /**
      * This method checks if the given sensor is used as part of the Odometry sensors.
@@ -304,7 +299,7 @@ public class TrcOdometryWheels
     }   //setOdometryScales
 
     /**
-     * This method sets the scaling factors for Y and angle data. This is typically used to scale encoder
+     * This method sets the scaling factors for X and Y data. This is typically used to scale encoder
      * counts to physical units such as inches. If the scale of a direction is not provided, it must be set to 1.0.
      *
      * @param xScale specifies the scale factor for the X direction.
@@ -433,6 +428,12 @@ public class TrcOdometryWheels
      */
     private double averageSensorValues(AxisSensor[] axisSensors, double scale, boolean position)
     {
+        if (axisSensors == null)
+        {
+            // No sensor on this axis.
+            return 0.0;
+        }
+
         double sum = 0.0;
 
         for (int i = 0; i < axisSensors.length; i++)

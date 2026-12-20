@@ -323,9 +323,9 @@ public class TrcSwerveDrive extends TrcSimpleDrive
      *
      * @param owner     specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                  ownership aware.
-     * @param xPower    specifies the x power.
-     * @param yPower    specifies the y power.
-     * @param turnPower specifies the rotating power.
+     * @param xPower    specifies the x power (forward positive).
+     * @param yPower    specifies the y power (left positive).
+     * @param turnPower specifies the rotating power (counter-clockwise positive).
      * @param gyroAngle specifies the gyro angle to maintain for field relative drive. DO NOT use this with inverted.
      * @param driveTime specifies the amount of time in seconds after which the drive base will stop.
      * @param event     specifies the event to signal when driveTime has expired, can be null if not provided.
@@ -358,10 +358,11 @@ public class TrcSwerveDrive extends TrcSimpleDrive
 
                 if (gyroAngle != null)
                 {
+                    // Field relative: rotate the field direction into the robot frame (by -gyroAngle).
                     double gyroRadians = Math.toRadians(gyroAngle);
-                    double temp = yPower * Math.cos(gyroRadians) + xPower * Math.sin(gyroRadians);
-                    xPower = -yPower * Math.sin(gyroRadians) + xPower * Math.cos(gyroRadians);
-                    yPower = temp;
+                    double temp = xPower * Math.cos(gyroRadians) + yPower * Math.sin(gyroRadians);
+                    yPower = -xPower * Math.sin(gyroRadians) + yPower * Math.cos(gyroRadians);
+                    xPower = temp;
                 }
                 else if (isGyroAssistEnabled())
                 {
@@ -374,28 +375,29 @@ public class TrcSwerveDrive extends TrcSimpleDrive
                     yPower += getAntiTippingPower(false);
                 }
 
-                double rotLr = turnPower * wheelBaseLength / wheelBaseDiagonal;
-                double rotWr = turnPower * wheelBaseWidth/ wheelBaseDiagonal;
-                double a = xPower - rotLr;
-                double b = xPower + rotLr;
-                double c = yPower - rotWr;
-                double d = yPower + rotWr;
+                // Module velocity = robot velocity + omega x module position (x forward, y left, omega
+                // counter-clockwise), as WPILib SwerveDriveKinematics. Modules: front left (+L/2, +W/2), front right
+                // (+L/2, -W/2), back left (-L/2, +W/2), back right (-L/2, -W/2). turnPower 1.0 moves the modules at
+                // power 1.0 tangentially (omega = 2*turnPower/wheelBaseDiagonal).
+                double rotL = turnPower * wheelBaseLength / wheelBaseDiagonal;
+                double rotW = turnPower * wheelBaseWidth / wheelBaseDiagonal;
+                double frontY = yPower + rotL;
+                double backY = yPower - rotL;
+                double leftX = xPower - rotW;
+                double rightX = xPower + rotW;
 
-                // The white paper goes in order rf, lf, lb, rb. We like to do lf, rf, lb, rb.
-                // Note: atan2(y, x) in java will take care of x being zero.
-                //       It will return pi/2 for positive y and -pi/2 for negative y.
+                // Steer angles are counter-clockwise from robot forward.
                 double[] steerAngles = new double[swerveModules.length];
-                steerAngles[MotorIndex.FrontLeft.value] = Math.toDegrees(Math.atan2(b, d));
-                steerAngles[MotorIndex.FrontRight.value] = Math.toDegrees(Math.atan2(b, c));
-                steerAngles[MotorIndex.BackLeft.value] = Math.toDegrees(Math.atan2(a, d));
-                steerAngles[MotorIndex.BackRight.value] = Math.toDegrees(Math.atan2(a, c));
+                steerAngles[MotorIndex.FrontLeft.value] = Math.toDegrees(Math.atan2(frontY, leftX));
+                steerAngles[MotorIndex.FrontRight.value] = Math.toDegrees(Math.atan2(frontY, rightX));
+                steerAngles[MotorIndex.BackLeft.value] = Math.toDegrees(Math.atan2(backY, leftX));
+                steerAngles[MotorIndex.BackRight.value] = Math.toDegrees(Math.atan2(backY, rightX));
 
-                // The white paper goes in order rf, lf, lb, rb. We like to do lf, rf, lb, rb.
                 double[] drivePowers = new double[swerveModules.length];
-                drivePowers[MotorIndex.FrontLeft.value] = TrcUtil.magnitude(b, d);
-                drivePowers[MotorIndex.FrontRight.value] = TrcUtil.magnitude(b, c);
-                drivePowers[MotorIndex.BackLeft.value] = TrcUtil.magnitude(a, d);
-                drivePowers[MotorIndex.BackRight.value] = TrcUtil.magnitude(a, c);
+                drivePowers[MotorIndex.FrontLeft.value] = TrcUtil.magnitude(leftX, frontY);
+                drivePowers[MotorIndex.FrontRight.value] = TrcUtil.magnitude(rightX, frontY);
+                drivePowers[MotorIndex.BackLeft.value] = TrcUtil.magnitude(leftX, backY);
+                drivePowers[MotorIndex.BackRight.value] = TrcUtil.magnitude(rightX, backY);
 
                 TrcUtil.normalizeInPlace(drivePowers);
 
@@ -452,10 +454,10 @@ public class TrcSwerveDrive extends TrcSimpleDrive
         if (validateOwnership(owner))
         {
             stopDriveMotors();
-            swerveModules[MotorIndex.FrontLeft.value].setSteerAngle(-45.0);
-            swerveModules[MotorIndex.FrontRight.value].setSteerAngle(45.0);
-            swerveModules[MotorIndex.BackLeft.value].setSteerAngle(45.0);
-            swerveModules[MotorIndex.BackRight.value].setSteerAngle(-45.0);
+            swerveModules[MotorIndex.FrontLeft.value].setSteerAngle(45.0);
+            swerveModules[MotorIndex.FrontRight.value].setSteerAngle(-45.0);
+            swerveModules[MotorIndex.BackLeft.value].setSteerAngle(-45.0);
+            swerveModules[MotorIndex.BackRight.value].setSteerAngle(45.0);
         }
     }   //setXMode
 
@@ -513,26 +515,27 @@ public class TrcSwerveDrive extends TrcSimpleDrive
             stallStartTime = TrcTimer.getCurrentTime();
         }
 
-        double x = wheelBaseWidth / 2;
-        double y = wheelBaseLength / 2;
-        // This is black magic math, and it actually needs to be tested.
-        // CodeReview: Please put a reference to your research material so we know where it came from.
-        double dRot = x * (wheelPosVectors[0].getEntry(1) + wheelPosVectors[2].getEntry(1) -
-                           wheelPosVectors[1].getEntry(1) - wheelPosVectors[3].getEntry(1)) +
-                      y * (wheelPosVectors[0].getEntry(0) + wheelPosVectors[1].getEntry(0) -
-                           wheelPosVectors[2].getEntry(0) - wheelPosVectors[3].getEntry(0));
-
-        dRot /= 4 * Math.pow(wheelBaseDiagonal, 2);
-        dRot = Math.toDegrees(dRot);
-        delta.position.angle = dRot;
-
-        double rotVel = x * (wheelVelVectors[0].getEntry(1) + wheelVelVectors[2].getEntry(1) -
-                             wheelVelVectors[1].getEntry(1) - wheelVelVectors[3].getEntry(1)) +
-                        y * (wheelVelVectors[0].getEntry(0) + wheelVelVectors[1].getEntry(0) -
-                             wheelVelVectors[2].getEntry(0) - wheelVelVectors[3].getEntry(0));
-        rotVel /= 4 * Math.pow(wheelBaseDiagonal, 2);
-        rotVel = Math.toDegrees(rotVel);
-        delta.velocity.angle = rotVel;
+        // Least-squares rotation from the module vectors (as WPILib SwerveDriveKinematics.toChassisSpeeds):
+        // omega = sum(rx*vy - ry*vx) / sum(rx^2 + ry^2), modules at (+-L/2, +-W/2), sum(rx^2 + ry^2) = diagonal^2.
+        double rx = wheelBaseLength / 2.0;
+        double ry = wheelBaseWidth / 2.0;
+        double diagonalSquared = wheelBaseDiagonal*wheelBaseDiagonal;
+        RealVector fl = wheelPosVectors[MotorIndex.FrontLeft.value];
+        RealVector fr = wheelPosVectors[MotorIndex.FrontRight.value];
+        RealVector bl = wheelPosVectors[MotorIndex.BackLeft.value];
+        RealVector br = wheelPosVectors[MotorIndex.BackRight.value];
+        double dRot =
+            rx*(fl.getEntry(1) + fr.getEntry(1) - bl.getEntry(1) - br.getEntry(1)) -
+            ry*(fl.getEntry(0) - fr.getEntry(0) + bl.getEntry(0) - br.getEntry(0));
+        fl = wheelVelVectors[MotorIndex.FrontLeft.value];
+        fr = wheelVelVectors[MotorIndex.FrontRight.value];
+        bl = wheelVelVectors[MotorIndex.BackLeft.value];
+        br = wheelVelVectors[MotorIndex.BackRight.value];
+        double rotVel =
+            rx*(fl.getEntry(1) + fr.getEntry(1) - bl.getEntry(1) - br.getEntry(1)) -
+            ry*(fl.getEntry(0) - fr.getEntry(0) + bl.getEntry(0) - br.getEntry(0));
+        delta.position.angle = Math.toDegrees(dRot/diagonalSquared);
+        delta.velocity.angle = Math.toDegrees(rotVel/diagonalSquared);
 
         return delta;
     }   //getOdometryDelta

@@ -142,8 +142,8 @@ public class TrcPurePursuitDrive
      * @param lookaheadRadius specifies the distance between the robot and next following point.
      * @param posTolerance specifies the position tolerance.
      * @param turnTolerance specifies the turn tolerance.
-     * @param xPidCtrl specifies the position PID controller for X.
-     * @param yPidCtrl specifies the position PID controller for Y.
+     * @param xPidCtrl specifies the position PID controller for X (forward).
+     * @param yPidCtrl specifies the position PID controller for Y (left), null for a non-holonomic drive base.
      * @param turnPidCtrl specifies the turn PID controller.
      * @param velPidCtrl specifies the velocity PID controller.
      */
@@ -159,7 +159,7 @@ public class TrcPurePursuitDrive
         this.yPosPidCtrl = yPidCtrl;
         this.turnPidCtrl = turnPidCtrl;
         this.velPidCtrl = velPidCtrl;
-        incrementalTurn = xPidCtrl != null;
+        incrementalTurn = yPidCtrl != null;
         turnPidCtrl.setAbsoluteSetPoint(true);
         turnPidCtrl.setNoOscillation(false);
         // We are not checking velocity being onTarget, so we don't need velocity tolerance.
@@ -180,8 +180,8 @@ public class TrcPurePursuitDrive
      * @param lookaheadRadius specifies the distance between the robot and next following point.
      * @param posTolerance specifies the position tolerance.
      * @param turnTolerance specifies the turn tolerance.
-     * @param xPidCtrl specifies the position PID controller for X.
-     * @param yPidCtrl specifies the position PID controller for Y.
+     * @param xPidCtrl specifies the position PID controller for X (forward).
+     * @param yPidCtrl specifies the position PID controller for Y (left), null for a non-holonomic drive base.
      * @param turnPidCtrl specifies the turn PID controller.
      * @param velPidCtrl specifies the velocity PID controller.
      */
@@ -189,10 +189,10 @@ public class TrcPurePursuitDrive
         String instanceName, TrcDriveBase driveBase, double lookaheadRadius, double posTolerance, double turnTolerance,
         TrcPidController xPidCtrl, TrcPidController yPidCtrl, TrcPidController turnPidCtrl, TrcPidController velPidCtrl)
     {
-        if (xPidCtrl != null && !driveBase.supportsHolonomicDrive())
+        if (yPidCtrl != null && !driveBase.supportsHolonomicDrive())
         {
             throw new IllegalArgumentException(
-                "xPosPidCtrl is provided but drive base does not support holonomic drive!");
+                "yPosPidCtrl is provided but drive base does not support holonomic drive!");
         }
 
         commonInit(
@@ -208,8 +208,8 @@ public class TrcPurePursuitDrive
      * @param lookaheadRadius specifies the distance between the robot and next following point.
      * @param posTolerance specifies the position tolerance.
      * @param turnTolerance specifies the turn tolerance.
-     * @param xPosPidCoeff specifies the position PID coefficients for X.
-     * @param yPosPidCoeff specifies the position PID coefficients for Y.
+     * @param xPosPidCoeff specifies the position PID coefficients for X (forward).
+     * @param yPosPidCoeff specifies the position PID coefficients for Y (left), null for a non-holonomic drive base.
      * @param turnPidCoeff specifies the turn PID coefficients.
      * @param velPidCoeff specifies the velocity PID coefficients.
      */
@@ -219,17 +219,17 @@ public class TrcPurePursuitDrive
         TrcPidController.PidCoefficients turnPidCoeff, TrcPidController.PidCoefficients velPidCoeff)
 //        TrcPidController.FFCoefficients velFfCoeff)
     {
-        if (xPosPidCoeff != null && !driveBase.supportsHolonomicDrive())
+        if (yPosPidCoeff != null && !driveBase.supportsHolonomicDrive())
         {
             throw new IllegalArgumentException(
-                "xPosPidCoeff is provided but drive base does not support holonomic drive!");
+                "yPosPidCoeff is provided but drive base does not support holonomic drive!");
         }
 
         TrcPidController xPidCtrl, yPidCtrl, turnPidCtrl, velPidCtrl;
         // If INVERTED_TARGET is true, use Abhay's way to set target to zero and just keep changing getInput.
-        xPidCtrl = xPosPidCoeff == null ? null :
-            new TrcPidController(instanceName + ".xPosPid", xPosPidCoeff, driveBase::getXPosition);
-        yPidCtrl = new TrcPidController(instanceName + ".yPosPid", yPosPidCoeff, driveBase::getYPosition);
+        xPidCtrl = new TrcPidController(instanceName + ".xPosPid", xPosPidCoeff, driveBase::getXPosition);
+        yPidCtrl = yPosPidCoeff == null ? null :
+            new TrcPidController(instanceName + ".yPosPid", yPosPidCoeff, driveBase::getYPosition);
         turnPidCtrl = new TrcPidController(instanceName + ".turnPid", turnPidCoeff, driveBase::getHeading);
         // We are not checking velocity being onTarget, so we don't need velocity tolerance.
         velPidCtrl = new TrcPidController(instanceName + ".velPid", velPidCoeff, this::getPathRobotVelocity);
@@ -295,11 +295,11 @@ public class TrcPurePursuitDrive
      */
     public synchronized void setSquidModeEnabled(boolean enable)
     {
-        if (xPosPidCtrl != null)
+        xPosPidCtrl.setSquidModeEnabled(enable);
+        if (yPosPidCtrl != null)
         {
-            xPosPidCtrl.setSquidModeEnabled(enable);
+            yPosPidCtrl.setSquidModeEnabled(enable);
         }
-        yPosPidCtrl.setSquidModeEnabled(enable);
         turnPidCtrl.setSquidModeEnabled(enable);
         if (applySquidOnVel)
         {
@@ -352,11 +352,11 @@ public class TrcPurePursuitDrive
     public void setStallDetectionEnabled(
         double stallDetectionDelay, double stallDetectionTimeout, double stallErrorRateThreshold)
     {
-        if (xPosPidCtrl != null)
+        xPosPidCtrl.setStallDetectionEnabled(stallDetectionDelay, stallDetectionTimeout, stallErrorRateThreshold);
+        if (yPosPidCtrl != null)
         {
-            xPosPidCtrl.setStallDetectionEnabled(stallDetectionDelay, stallDetectionTimeout, stallErrorRateThreshold);
+            yPosPidCtrl.setStallDetectionEnabled(stallDetectionDelay, stallDetectionTimeout, stallErrorRateThreshold);
         }
-        yPosPidCtrl.setStallDetectionEnabled(stallDetectionDelay, stallDetectionTimeout, stallErrorRateThreshold);
         turnPidCtrl.setStallDetectionEnabled(stallDetectionDelay, stallDetectionTimeout, stallErrorRateThreshold);
     }   //setStallDetectionEnabled
 
@@ -367,11 +367,11 @@ public class TrcPurePursuitDrive
      */
     public void setStallDetectionEnabled(boolean enabled)
     {
-        if (xPosPidCtrl != null)
+        xPosPidCtrl.setStallDetectionEnabled(enabled);
+        if (yPosPidCtrl != null)
         {
-            xPosPidCtrl.setStallDetectionEnabled(enabled);
+            yPosPidCtrl.setStallDetectionEnabled(enabled);
         }
-        yPosPidCtrl.setStallDetectionEnabled(enabled);
         turnPidCtrl.setStallDetectionEnabled(enabled);
     }   //setStallDetectionEnabled
 
@@ -393,7 +393,7 @@ public class TrcPurePursuitDrive
      */
     public void setIncrementalTurnEnabled(boolean enabled)
     {
-        if (xPosPidCtrl != null)
+        if (yPosPidCtrl != null)
         {
             this.incrementalTurn = enabled;
         }
@@ -408,7 +408,7 @@ public class TrcPurePursuitDrive
      */
     public synchronized void enableFixedHeading(TargetHeadingOffset headingOffset)
     {
-        if (xPosPidCtrl == null)
+        if (yPosPidCtrl == null)
         {
             throw new UnsupportedOperationException("FixedHeading is only support on holonomic drive base.");
         }
@@ -484,10 +484,7 @@ public class TrcPurePursuitDrive
      */
     public synchronized void setXPositionPidCoefficients(TrcPidController.PidCoefficients xPidCoefficients)
     {
-        if (xPosPidCtrl != null)
-        {
-            xPosPidCtrl.setPidCoefficients(xPidCoefficients);
-        }
+        xPosPidCtrl.setPidCoefficients(xPidCoefficients);
     }   //setXPositionPidCoefficients
 
     /**
@@ -497,7 +494,10 @@ public class TrcPurePursuitDrive
      */
     public synchronized void setYPositionPidCoefficients(TrcPidController.PidCoefficients yPidCoefficients)
     {
-        yPosPidCtrl.setPidCoefficients(yPidCoefficients);
+        if (yPosPidCtrl != null)
+        {
+            yPosPidCtrl.setPidCoefficients(yPidCoefficients);
+        }
     }   //setYPositionPidCoefficients
 
     /**
@@ -600,7 +600,7 @@ public class TrcPurePursuitDrive
         if (relTargetPose != null)
         {
             return TrcUtil.magnitude(relTargetPose.x, relTargetPose.y) -
-                   TrcUtil.magnitude(xPosPidCtrl != null? xPosPidCtrl.getError(): 0.0, yPosPidCtrl.getError());
+                   TrcUtil.magnitude(xPosPidCtrl.getError(), yPosPidCtrl != null? yPosPidCtrl.getError(): 0.0);
         }
         else
         {
@@ -690,7 +690,7 @@ public class TrcPurePursuitDrive
             maxVel != null && maxAccel != null && maxDecel != null?
                 path.trapezoidVelocity(maxVel, maxAccel, maxDecel): path;
 
-        if (xPosPidCtrl == null)
+        if (yPosPidCtrl == null)
         {
             //
             // For non-holonomic drive base, the robot heading must be pointing to the endpoint of the line segment.
@@ -701,8 +701,8 @@ public class TrcPurePursuitDrive
             {
                 TrcWaypoint startPoint = newPath.getWaypoint(i);
                 TrcWaypoint endPoint = newPath.getWaypoint(i + 1);
-                startPoint.pose.angle = Math.toDegrees(Math.atan2(endPoint.pose.x - startPoint.pose.x,
-                                                                    endPoint.pose.y - startPoint.pose.y));
+                startPoint.pose.angle = Math.toDegrees(Math.atan2(endPoint.pose.y - startPoint.pose.y,
+                                                                    endPoint.pose.x - startPoint.pose.x));
             }
         }
 
@@ -754,13 +754,13 @@ public class TrcPurePursuitDrive
             nearStartPath = true;
             nearEndPath = false;
 
-            if (xPosPidCtrl != null)
+            xPosPidCtrl.reset();
+            xPosPidCtrl.startStallDetection();
+            if (yPosPidCtrl != null)
             {
-                xPosPidCtrl.reset();
-                xPosPidCtrl.startStallDetection();
+                yPosPidCtrl.reset();
+                yPosPidCtrl.startStallDetection();
             }
-            yPosPidCtrl.reset();
-            yPosPidCtrl.startStallDetection();
             turnPidCtrl.reset();
             turnPidCtrl.startStallDetection();
             velPidCtrl.reset();
@@ -834,10 +834,12 @@ public class TrcPurePursuitDrive
             nearStartPath = true;
             nearEndPath = false;
 
-            if (xPosPidCtrl != null)
+            xPosPidCtrl.reset();
+            xPosPidCtrl.startStallDetection();
+            if (yPosPidCtrl != null)
             {
-                xPosPidCtrl.reset();
-                xPosPidCtrl.startStallDetection();
+                yPosPidCtrl.reset();
+                yPosPidCtrl.startStallDetection();
             }
             else
             {
@@ -850,12 +852,10 @@ public class TrcPurePursuitDrive
                 {
                     TrcWaypoint startPoint = newPath.getWaypoint(i);
                     TrcWaypoint endPoint = newPath.getWaypoint(i + 1);
-                    startPoint.pose.angle = Math.toDegrees(Math.atan2(endPoint.pose.x - startPoint.pose.x,
-                                                                      endPoint.pose.y - startPoint.pose.y));
+                    startPoint.pose.angle = Math.toDegrees(Math.atan2(endPoint.pose.y - startPoint.pose.y,
+                                                                      endPoint.pose.x - startPoint.pose.x));
                 }
             }
-            yPosPidCtrl.reset();
-            yPosPidCtrl.startStallDetection();
             turnPidCtrl.reset();
             turnPidCtrl.startStallDetection();
             velPidCtrl.reset();
@@ -1256,38 +1256,38 @@ public class TrcPurePursuitDrive
             relTargetPose = getRelativeTargetPose(relRobotPose, targetPoint, segmentStart, segmentEnd);
             targetVelocity = getTargetVelocity(relRobotPose, segmentStart, segmentEnd);
 
-            double xPosPower = xPosPidCtrl != null? xPosPidCtrl.calculate(absRobotPose.x, relTargetPose.x): 0.0;
-            double yPosPower = yPosPidCtrl.calculate(absRobotPose.y, relTargetPose.y);
+            double xPosPower = xPosPidCtrl.calculate(absRobotPose.x, relTargetPose.x);
+            double yPosPower = yPosPidCtrl != null? yPosPidCtrl.calculate(absRobotPose.y, relTargetPose.y): 0.0;
             double turnPower = turnPidCtrl.calculate(
                 absRobotPose.angle, warpSpace.getOptimizedTarget(relTargetPose.angle, absRobotPose.angle));
             double velPower = segmentLength > 0.0? velPidCtrl.calculate(getPathRobotVelocity(), targetVelocity): 0.0;
-            double theta = Math.atan2(relTargetPose.x, relTargetPose.y);
-            xPosPower = xPosPidCtrl == null? 0.0:
-                TrcUtil.clipRange(xPosPower + velPower * Math.sin(theta), -moveOutputLimit, moveOutputLimit);
-            yPosPower = TrcUtil.clipRange(yPosPower + velPower * Math.cos(theta), -moveOutputLimit, moveOutputLimit);
+            double theta = Math.atan2(relTargetPose.y, relTargetPose.x);
+            xPosPower = TrcUtil.clipRange(xPosPower + velPower * Math.cos(theta), -moveOutputLimit, moveOutputLimit);
+            yPosPower = yPosPidCtrl == null? 0.0:
+                TrcUtil.clipRange(yPosPower + velPower * Math.sin(theta), -moveOutputLimit, moveOutputLimit);
             turnPower = TrcUtil.clipRange(turnPower, -rotOutputLimit, rotOutputLimit);
 
             tracer.traceDebug(
                 instanceName,
                 "Targets(x/y/turn/vel)=%f/%f/%f/%f, Inputs(x/y/turn/vel)=%f/%f/%f/%f",
-                xPosPidCtrl != null? xPosPidCtrl.getPositionSetpoint(): 0.0, yPosPidCtrl.getPositionSetpoint(),
+                xPosPidCtrl.getPositionSetpoint(), yPosPidCtrl != null? yPosPidCtrl.getPositionSetpoint(): 0.0,
                 turnPidCtrl.getPositionSetpoint(), velPidCtrl.getPositionSetpoint(),
-                xPosPidCtrl != null? driveBase.getXPosition(): 0.0, driveBase.getYPosition(), driveBase.getHeading(),
+                driveBase.getXPosition(), yPosPidCtrl != null? driveBase.getYPosition(): 0.0, driveBase.getHeading(),
                 getPathRobotVelocity());
             tracer.traceDebug(
                 instanceName,
                 "Errors(x/y/turn/vel)=%f/%f/%f/%f, Powers(x/y/turn/vel)=%f/%f/%f/%f, theta=%f",
-                xPosPidCtrl != null? xPosPidCtrl.getError(): 0.0, yPosPidCtrl.getError(), turnPidCtrl.getError(),
+                xPosPidCtrl.getError(), yPosPidCtrl != null? yPosPidCtrl.getError(): 0.0, turnPidCtrl.getError(),
                 velPidCtrl.getError(), xPosPower, yPosPower, turnPower, velPower, Math.toDegrees(theta));
 
             // If we have timed out or finished, stop the operation.
             double currTime = TrcTimer.getCurrentTime();
             boolean timedOut = currTime >= timedOutTime;
 
-            stalled = (xPosPidCtrl == null || xPosPidCtrl.isStalled()) &&
-                      yPosPidCtrl.isStalled() && turnPidCtrl.isStalled();
+            stalled = xPosPidCtrl.isStalled() && (yPosPidCtrl == null || yPosPidCtrl.isStalled()) &&
+                      turnPidCtrl.isStalled();
             boolean posOnTarget =
-                (xPosPidCtrl == null || xPosPidCtrl.isOnTarget(posTolerance)) && yPosPidCtrl.isOnTarget(posTolerance);
+                xPosPidCtrl.isOnTarget(posTolerance) && (yPosPidCtrl == null || yPosPidCtrl.isOnTarget(posTolerance));
             boolean headingOnTarget = turnPidCtrl.isOnTarget(turnTolerance);
 
             tracer.traceDebug(
@@ -1305,8 +1305,8 @@ public class TrcPurePursuitDrive
                     ", robotPose=" + driveBase.getFieldPosition());
                 if (tracePidInfo)
                 {
-                    if (xPosPidCtrl != null) xPosPidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
-                    yPosPidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
+                    xPosPidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
+                    if (yPosPidCtrl != null) yPosPidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
                     turnPidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
                     velPidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
                 }
@@ -1326,17 +1326,17 @@ public class TrcPurePursuitDrive
                     onFinishedEvent = null;
                 }
 
-                if (xPosPidCtrl != null) xPosPidCtrl.endStallDetection();
-                yPosPidCtrl.endStallDetection();
+                xPosPidCtrl.endStallDetection();
+                if (yPosPidCtrl != null) yPosPidCtrl.endStallDetection();
                 turnPidCtrl.endStallDetection();
             }
-            else if (xPosPidCtrl != null)
+            else if (yPosPidCtrl != null)
             {
                 driveBase.holonomicDrive(owner, xPosPower, yPosPower, turnPower);
             }
             else
             {
-                driveBase.arcadeDrive(owner, yPosPower, turnPower, false);
+                driveBase.arcadeDrive(owner, xPosPower, turnPower, false);
             }
 
             if (logRobotPoseEvents)
@@ -1350,8 +1350,8 @@ public class TrcPurePursuitDrive
 
             if (tracePidInfo)
             {
-                if (xPosPidCtrl != null) xPosPidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
-                yPosPidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
+                xPosPidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
+                if (yPosPidCtrl != null) yPosPidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
                 turnPidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
                 velPidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
             }
@@ -1677,7 +1677,7 @@ public class TrcPurePursuitDrive
             }
 
             TrcWaypoint interpolated =
-                interpolate(startWaypoint, endWaypoint, t, xPosPidCtrl == null || !incrementalTurn? robotPose: null);
+                interpolate(startWaypoint, endWaypoint, t, yPosPidCtrl == null || !incrementalTurn? robotPose: null);
             tracer.traceDebug(
                 instanceName,
                 "InterpolatedPoint=%s, startPoint=%s, endPoint=%s",

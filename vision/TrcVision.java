@@ -166,18 +166,18 @@ public class TrcVision
         /**
          * This method sets the camera location relative to robot center on the ground.
          *
-         * @param xOffset specifies the X offset from robot center (positive right).
-         * @param yOffset specifies the Y offset from robot center (positive forward).
-         * @param zOffset specifies the Z offset from the ground (positive up).
-         * @param pitch specifies pitch angle from horizontal (positive up).
-         * @param roll specifies roll angle from vertical (positive left wing up).
-         * @param yaw specifies yaw angle from robot forward (positive clockwise).
+         * @param xOffset specifies the X offset from robot center in inches (positive forward).
+         * @param yOffset specifies the Y offset from robot center in inches (positive left).
+         * @param zOffset specifies the Z offset from the ground in inches (positive up).
+         * @param roll specifies roll angle from vertical in degrees (positive left wing up).
+         * @param pitch specifies pitch angle from horizontal in degrees (positive down, as WPILib).
+         * @param yaw specifies yaw angle from robot forward in degrees (positive counter-clockwise).
          * @return this object for chaining.
          */
         public CameraInfo setCameraPose(
-            double xOffset, double yOffset, double zOffset, double pitch, double roll, double yaw)
+            double xOffset, double yOffset, double zOffset, double roll, double pitch, double yaw)
         {
-            this.camPose = new TrcPose3D(xOffset, yOffset, zOffset, pitch, roll, yaw);
+            this.camPose = new TrcPose3D(xOffset, yOffset, zOffset, roll, pitch, yaw);
             return this;
         }   //setCameraPose
 
@@ -259,7 +259,9 @@ public class TrcVision
         public abstract TrcPose2D getRobotPose();
 
         /**
-         * This method returns the projected 2D pose on the ground of the detected target relative to the robot center.
+         * This method returns the projected 2D pose on the ground of the detected target relative to the camera. The
+         * pose angle is the target's own orientation where the detection gives one (e.g. AprilTag, solvePnP), 0
+         * otherwise. For the direction to the target, use getTargetBearing.
          *
          * @return pose of the detected target relative to camera, null if not supported.
          */
@@ -271,6 +273,18 @@ public class TrcVision
          * @return target real world ground distance, null if not supported.
          */
         public abstract Double getTargetDistance();
+
+        /**
+         * This method returns the bearing of the detected target from the camera, counter-clockwise positive (a
+         * target to the left is positive).
+         *
+         * @return target bearing in degrees, null if the target pose is not supported.
+         */
+        public Double getTargetBearing()
+        {
+            TrcPose2D targetPose = getTargetPose();
+            return targetPose != null? Math.toDegrees(Math.atan2(targetPose.y, targetPose.x)): null;
+        }   //getTargetBearing
 
         /**
          * This method returns the target's real world width.
@@ -479,15 +493,16 @@ public class TrcVision
             {
                 // Angular tracking using calibrated intrinsics (cx, cy, fx, fy)
                 double targetXPixel = (pixelRect.x + pixelRect.width / 2.0) - cameraInfo.lensInfo.cx;
-                double bearingRad = Math.atan(targetXPixel / cameraInfo.lensInfo.fx);
-                double bearingDeg = Math.toDegrees(bearingRad);
+                // A target right of the image center is clockwise from the camera axis: negative bearing.
+                double bearingRad = -Math.atan(targetXPixel / cameraInfo.lensInfo.fx);
                 // pixelWidth / xFocalLength = knownWidth / distance
                 // => distance = knownWidth * xFocalLength / pixelWidth
                 targetDistance = (knownWidth * cameraInfo.lensInfo.fx) / pixelRect.width;
+                // The target orientation is unknown.
                 targetPose2d = new TrcPose2D(
-                    targetDistance * Math.sin(bearingRad),
                     targetDistance * Math.cos(bearingRad),
-                    bearingDeg);
+                    targetDistance * Math.sin(bearingRad),
+                    0.0);
             }
 
             return targetPose2d;
@@ -515,8 +530,7 @@ public class TrcVision
                 // Assuming mid-bottom edge of rect is touching the ground.
                 double xDistanceFromCamera = (bottomLeft.x + bottomRight.x)/2.0;
                 double yDistanceFromCamera = (bottomLeft.y + bottomRight.y)/2.0;
-                double bearingRad = Math.atan2(xDistanceFromCamera, yDistanceFromCamera);
-                double bearingDeg = Math.toDegrees(bearingRad);
+                double bearingRad = Math.atan2(yDistanceFromCamera, xDistanceFromCamera);
                 targetDistance = TrcUtil.magnitude(xDistanceFromCamera, yDistanceFromCamera);
                 if (targetGroundOffset > 0.0)
                 {
@@ -529,12 +543,12 @@ public class TrcVision
                     //  adjustment = targetGroundOffset * homographyDistance / cameraHeight
                     double adjustment =
                         targetGroundOffset*targetDistance/cameraInfo.camPose.z;
-                    xDistanceFromCamera -= adjustment * Math.sin(bearingRad);
-                    yDistanceFromCamera -= adjustment * Math.cos(bearingRad);
+                    xDistanceFromCamera -= adjustment * Math.cos(bearingRad);
+                    yDistanceFromCamera -= adjustment * Math.sin(bearingRad);
                     targetDistance -= adjustment;
                 }
-                // Don't have enough info to determine pitch and roll.
-                targetPose2d = new TrcPose2D(xDistanceFromCamera, yDistanceFromCamera, bearingDeg);
+                // The target orientation is unknown.
+                targetPose2d = new TrcPose2D(xDistanceFromCamera, yDistanceFromCamera, 0.0);
                 targetWidth = TrcUtil.magnitude(bottomRight.x - bottomLeft.x, bottomRight.y - bottomLeft.y);
             }
 
@@ -561,20 +575,23 @@ public class TrcVision
                 // This method is very inaccurate when the target is at about the same height as the camera.
                 // Any error in the camPitch angle will be amplified. It can also potentially give a divide-by-zero
                 // error if the object is at the exact same height as the camera (i.e. camPitch+targetElevator==0).
-                double camPitchRad = Math.toRadians(cameraInfo.camPose.pitch);
+                // Camera pitch is positive down (WPILib), the elevation below is positive up.
+                double camPitchRad = -Math.toRadians(cameraInfo.camPose.pitch);
                 double targetXPixel = pixelRect.x + pixelRect.width/2.0 - cameraInfo.lensInfo.cx;
                 double targetYPixel = cameraInfo.lensInfo.cy - (pixelRect.y + pixelRect.height/2.0);
-                double targetBearingRad   = Math.atan(targetXPixel / cameraInfo.lensInfo.fx);
+                // A target right of the image center is clockwise from the camera axis: negative bearing.
+                double targetBearingRad   = -Math.atan(targetXPixel / cameraInfo.lensInfo.fx);
                 double targetElevationRad = Math.atan(targetYPixel / cameraInfo.lensInfo.fy);
                 double targetBearingDeg = Math.toDegrees(targetBearingRad);
                 double targetPitchFromGroundRad = camPitchRad + targetElevationRad;
 
                 targetDistance = Math.abs(targetPitchFromGroundRad) < 1e-4?
                     Double.MAX_VALUE: (targetGroundOffset - cameraInfo.camPose.z)/Math.tan(targetPitchFromGroundRad);
+                // The target orientation is unknown.
                 targetPose2d = new TrcPose2D(
-                    targetDistance * Math.sin(targetBearingRad),
                     targetDistance * Math.cos(targetBearingRad),
-                    targetBearingDeg);
+                    targetDistance * Math.sin(targetBearingRad),
+                    0.0);
                 TrcDbgTrace.globalTraceDebug(
                     "TargetInfo",
                     "groundOffset=%.1f, cameraZ=%.1f, camPitch=%.1f, targetElevation=%.1f, targetDepth=%.1f, " +
