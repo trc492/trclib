@@ -689,7 +689,8 @@ public class TrcShooter implements TrcExclusiveSubsystem
      * This method returns the usual data log columns of this shooter: revs, rpm, targetRpm, power and bangBang of shoot
      * motor 1 (and of shoot motor 2 with a "2" suffix if present), tiltAngle, tiltTarget and tiltPower if there is a
      * tilt motor, panAngle, panTarget and panPower if there is a pan motor. Add season specific columns to these
-     * and pass them to enableDataLog.
+     * and pass them to enableDataLog. The columns carry their units (rev, rpm, deg; powers and flags have none) for
+     * the stream writer, so graphing tools label their axes.
      *
      * @return data log columns.
      */
@@ -705,15 +706,15 @@ public class TrcShooter implements TrcExclusiveSubsystem
 
         if (tiltMotor != null)
         {
-            columns.add(new TrcBufferLogger.Column("tiltAngle", "%.2f", tiltMotor::getPosition));
-            columns.add(new TrcBufferLogger.Column("tiltTarget", "%.2f", tiltMotor::getPidTarget));
+            columns.add(new TrcBufferLogger.Column("tiltAngle", "%.2f", "deg", tiltMotor::getPosition));
+            columns.add(new TrcBufferLogger.Column("tiltTarget", "%.2f", "deg", tiltMotor::getPidTarget));
             columns.add(new TrcBufferLogger.Column("tiltPower", "%.2f", tiltMotor::getPower));
         }
 
         if (panMotor != null)
         {
-            columns.add(new TrcBufferLogger.Column("panAngle", "%.2f", panMotor::getPosition));
-            columns.add(new TrcBufferLogger.Column("panTarget", "%.2f", panMotor::getPidTarget));
+            columns.add(new TrcBufferLogger.Column("panAngle", "%.2f", "deg", panMotor::getPosition));
+            columns.add(new TrcBufferLogger.Column("panTarget", "%.2f", "deg", panMotor::getPidTarget));
             columns.add(new TrcBufferLogger.Column("panPower", "%.2f", panMotor::getPower));
         }
 
@@ -730,9 +731,10 @@ public class TrcShooter implements TrcExclusiveSubsystem
      */
     private void addFlywheelColumns(ArrayList<TrcBufferLogger.Column> columns, String suffix, TrcMotor motor)
     {
-        columns.add(new TrcBufferLogger.Column("revs" + suffix, "%.4f", motor::getPosition));
-        columns.add(new TrcBufferLogger.Column("rpm" + suffix, "%.0f", () -> motor.getVelocity()*60.0));
-        columns.add(new TrcBufferLogger.Column("targetRpm" + suffix, "%.0f", () -> motor.getPidTarget()*60.0));
+        columns.add(new TrcBufferLogger.Column("revs" + suffix, "%.4f", "rev", motor::getPosition));
+        columns.add(new TrcBufferLogger.Column("rpm" + suffix, "%.0f", "rpm", () -> motor.getVelocity()*60.0));
+        columns.add(
+            new TrcBufferLogger.Column("targetRpm" + suffix, "%.0f", "rpm", () -> motor.getPidTarget()*60.0));
         columns.add(new TrcBufferLogger.Column("power" + suffix, "%.2f", motor::getPower));
         columns.add(
             new TrcBufferLogger.Column(
