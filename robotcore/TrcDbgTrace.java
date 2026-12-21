@@ -80,7 +80,7 @@ public class TrcDbgTrace
     private static TrcDbgTrace globalTracer = null;
     private static TrcTraceLogger traceLogger = null;
     // Epoch time in msec of the start of the robot mode logged in the trace log, null if not marked.
-    private static Long traceLogModeStartTime = null;
+    private static Long traceLogModeStartEpochTime = null;
 
     private MsgLevel msgLevel = MsgLevel.INFO;
 
@@ -174,7 +174,7 @@ public class TrcDbgTrace
         //
         // Create full log file path.
         //
-        String logFileName = folderPath + File.separator + TrcTimer.getCurrentTimeString();
+        String logFileName = folderPath + File.separator + TrcTimer.getEpochTimeString();
 
         if (fileName != null)
         {
@@ -186,7 +186,7 @@ public class TrcDbgTrace
         if (traceLogger == null)
         {
             traceLogger = new TrcTraceLogger(logFileName);
-            traceLogModeStartTime = null;
+            traceLogModeStartEpochTime = null;
             success = true;
         }
         else
@@ -208,7 +208,7 @@ public class TrcDbgTrace
     {
         if (traceLogger != null)
         {
-            traceLogModeStartTime = TrcTimer.getCurrentTimeMillis();
+            traceLogModeStartEpochTime = TrcTimer.getEpochTimeMillis();
         }
     }   //markModeStart
 
@@ -229,9 +229,9 @@ public class TrcDbgTrace
             {
                 String timestamp;
 
-                if (traceLogModeStartTime != null)
+                if (traceLogModeStartEpochTime != null)
                 {
-                    timestamp = TrcTimer.getTimeString(traceLogModeStartTime);
+                    timestamp = TrcTimer.getEpochTimeString(traceLogModeStartEpochTime);
                 }
                 else
                 {
@@ -249,7 +249,7 @@ public class TrcDbgTrace
             }
             traceLogger.closeLogger(newName);
             traceLogger = null;
-            traceLogModeStartTime = null;
+            traceLogModeStartEpochTime = null;
         }
     }   //closeTraceLog
 
@@ -374,7 +374,13 @@ public class TrcDbgTrace
         String msg =
             callerInstance + "." + new Throwable().getStackTrace()[methodIndex].getMethodName() + "_" + level +
             " [" + TrcTimer.getModeElapsedTime() + "] " + text;
-        dbgLog.msg(level, msg);
+        // The platform installs the console logger when the robot program starts; there is none in a plain JVM
+        // (e.g. unit tests).
+        if (dbgLog != null)
+        {
+            dbgLog.msg(level, msg);
+        }
+
         if (traceLogger != null)
         {
             traceLogger.logMessage(msg);

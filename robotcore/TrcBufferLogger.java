@@ -42,6 +42,36 @@ import trclib.timer.TrcTimer;
  * The simplest use is to create it with named columns (name, format, value supplier) and turn on auto-record with a
  * trigger: it records while the trigger is true plus a tail, then dumps the recording on a background thread to the
  * trace log, or to a CSV file next to the trace log file if it is long.
+ * </p><p>
+ * Streaming: with a stream writer (TrcDataLogWriter), every sample also goes to the writer as it is taken, e.g. into
+ * a wpilog file that WPILib's tools and AdvantageScope can graph. The writer writes to storage on its own thread, so
+ * a crash loses at most its last flush period instead of the whole recording. startStreaming records the named
+ * columns continuously into a wpilog file next to the trace log; setStreamWriter streams with any writer, also
+ * together with auto-record (then only the triggered recordings are streamed).
+ * </p><p>
+ * Life cycle. Sampling is done by the sampling task, which is registered only while the logger is active:
+ * <ul>
+ * <li>start() / start(source): clears the buffer (head and count back to 0), marks the logger active and registers
+ *     the sampling task. Calling it while active restarts the recording from an empty buffer.</li>
+ * <li>Each run of the sampling task records one sample (timestamp plus fields) at head, passes it to the stream
+ *     writer if there is one, and advances head around the ring buffer.</li>
+ * <li>stop(): unregisters the sampling task right away. stopAfter(delay): sets stopTime, and the sampling task
+ *     stops itself on the first sample at or after it, so the samples up to stopTime are included. Either way the
+ *     samples stay in the buffer until the next start.</li>
+ * <li>After the stop, the samples are read with getSampleCount/getTimestamp/getField or written out with dump
+ *     (trace log) or dumpCsv (CSV file).</li>
+ * </ul>
+ * Auto-record drives the same calls from its own task (autoRecordTask, once per IO loop), in this cycle:
+ * idle (not active) -> trigger turns true: start -> recording -> trigger turns false: stopTime = now + tailTime ->
+ * tail (still active; a true trigger during the tail cancels the stop and the recording continues) -> the sampling
+ * task stops itself at the end of the tail -> not active with a recording pending: autoRecordTask starts the dump
+ * thread -> idle once the dump is done. While the dump thread is reading the buffer, a true trigger doesn't start a
+ * new recording (that data is not recorded); the next loop after the dump starts it.
+ * </p><p>
+ * Streaming adds a writer to the sampling task: setStreamWriter begins the writer and from then on every sample also
+ * goes to it; setStreamWriter(null) or another writer closes it. startStreaming = setStreamWriter(wpilog writer
+ * next to the trace log) + start(); stopStreaming = stop() + setStreamWriter(null). The writer only gets samples
+ * while the logger is active.
  * </p>
  */
 public class TrcBufferLogger
@@ -61,14 +91,15 @@ public class TrcBufferLogger
     }   //interface SampleSource
 
     /**
-     * This class describes a named column: its name (trace log label and CSV header), its format (e.g. "%.2f") and
-     * the method that returns its value. The method is called on the sampling thread with the logger locked, so it
-     * must not block or allocate memory.
+     * This class describes a named column: its name (trace log label, CSV header and stream entry name), its format
+     * (e.g. "%.2f"), its unit (e.g. "rpm", for the stream writer) and the method that returns its value. The method is
+     * called on the sampling thread with the logger locked, so it must not block or allocate memory.
      */
     public static class Column
     {
         public final String name;
         public final String format;
+        public final String unit;
         public final DoubleSupplier source;
 
         /**
@@ -76,13 +107,27 @@ public class TrcBufferLogger
          *
          * @param name specifies the column name.
          * @param format specifies the value format, e.g. "%.2f".
+         * @param unit specifies the value unit, e.g. "rpm", null if none.
+         * @param source specifies the method that returns the value.
+         */
+        public Column(String name, String format, String unit, DoubleSupplier source)
+        {
+            this.name = name;
+            this.format = format;
+            this.unit = unit;
+            this.source = source;
+        }   //Column
+
+        /**
+         * Constructor: Creates an instance of the object without a unit.
+         *
+         * @param name specifies the column name.
+         * @param format specifies the value format, e.g. "%.2f".
          * @param source specifies the method that returns the value.
          */
         public Column(String name, String format, DoubleSupplier source)
         {
-            this.name = name;
-            this.format = format;
-            this.source = source;
+            this(name, format, null, source);
         }   //Column
     }   //class Column
 
@@ -99,8 +144,11 @@ public class TrcBufferLogger
     private final double[][] samples;
     private final TrcTaskMgr.TaskObject samplingTaskObj;
     private final Object lock = new Object();
+    // Provider of the sample fields: columnSource for named columns, or the caller's SampleSource.
     private SampleSource source = null;
+    // True while the sampling task is registered and recording (from start until stop or stopTime).
     private volatile boolean active = false;
+    // Time (TrcTimer.getCurrentTime) at which the sampling task stops itself, null to keep sampling until stop().
     private Double stopTime = null;
     // Index of the next sample to be written.
     private int head = 0;
@@ -117,9 +165,14 @@ public class TrcBufferLogger
     private BooleanSupplier autoTrigger = null;
     private double autoTailTime = 0.0;
     private int maxTraceSamples = DEF_MAX_TRACE_SAMPLES;
+    // True from the start of an auto-record recording until its dump thread is started.
     private boolean recordingPending = false;
+    // True while the dump thread is reading the buffer; auto-record doesn't start a new recording until it's done.
     private volatile boolean dumping = false;
+    // Battery voltage at the start of the auto-record recording, shown in the dump header.
     private Double recordStartVoltage = null;
+    // Streaming: the writer that gets every sample as it is taken, null if not streaming. Changed under the lock.
+    private TrcDataLogWriter streamWriter = null;
 
     /**
      * Constructor: Creates an instance of the object.
@@ -272,6 +325,10 @@ public class TrcBufferLogger
         return instanceName;
     }   //toString
 
+    //
+    // Recording: start, stop and the sampling task.
+    //
+
     /**
      * This method clears the buffer and starts sampling the named columns. If the logger is already active, it is
      * restarted.
@@ -283,19 +340,6 @@ public class TrcBufferLogger
     }   //start
 
     /**
-     * This method fills in a sample from the named columns.
-     *
-     * @param fields specifies the array to fill in.
-     */
-    private void sampleColumns(double[] fields)
-    {
-        for (int i = 0; i < columns.length; i++)
-        {
-            fields[i] = columns[i].source.getAsDouble();
-        }
-    }   //sampleColumns
-
-    /**
      * This method throws if the logger was not created with named columns.
      */
     private void checkColumns()
@@ -305,151 +349,6 @@ public class TrcBufferLogger
             throw new IllegalStateException(instanceName + ": logger was not created with named columns.");
         }
     }   //checkColumns
-
-    /**
-     * This method turns on auto-record: the logger records the named columns while the trigger is true, keeps
-     * recording for tailTime after it turns false (turning true again during the tail continues the same recording),
-     * then dumps the recording on a background thread: to the trace log if it has at most the max trace samples,
-     * otherwise to a CSV file in the trace log folder, with a line in the trace log naming the file. The trigger is
-     * checked once per IO loop.
-     *
-     * @param trigger specifies the method that returns true while recording is wanted, null to turn auto-record off.
-     * @param tailTime specifies how long to keep recording after the trigger turns false, in seconds.
-     */
-    public void setAutoRecord(BooleanSupplier trigger, double tailTime)
-    {
-        checkColumns();
-        if (autoRecordTaskObj == null)
-        {
-            autoRecordTaskObj = TrcTaskMgr.createTask(instanceName + ".autoRecordTask", this::autoRecordTask);
-        }
-
-        autoTrigger = trigger;
-        autoTailTime = tailTime;
-        if (trigger != null)
-        {
-            autoRecordTaskObj.registerTask(TrcTaskMgr.TaskType.INPUT_TASK);
-        }
-        else
-        {
-            autoRecordTaskObj.unregisterTask();
-        }
-    }   //setAutoRecord
-
-    /**
-     * This method sets the maximum number of samples auto-record dumps to the trace log; longer recordings go to a
-     * CSV file.
-     *
-     * @param maxTraceSamples specifies the maximum number of samples dumped to the trace log.
-     */
-    public void setMaxTraceSamples(int maxTraceSamples)
-    {
-        this.maxTraceSamples = maxTraceSamples;
-    }   //setMaxTraceSamples
-
-    /**
-     * This method is called once per IO loop while auto-record is on to start, extend, stop and dump recordings.
-     *
-     * @param taskType specifies the type of task being run.
-     * @param runMode specifies the competition mode that is running.
-     * @param slowPeriodicLoop specifies true if it is running the slow periodic loop on the main robot thread,
-     *        false otherwise.
-     */
-    private void autoRecordTask(TrcTaskMgr.TaskType taskType, TrcRobot.RunMode runMode, boolean slowPeriodicLoop)
-    {
-        BooleanSupplier trigger = autoTrigger;
-
-        if (trigger != null)
-        {
-            if (trigger.getAsBoolean())
-            {
-                if (!active)
-                {
-                    // Don't restart while the previous recording is being dumped, the dump holds the buffer.
-                    if (!dumping)
-                    {
-                        recordStartVoltage = TrcRobot.getBatteryVoltage();
-                        start(columnSource);
-                        recordingPending = true;
-                    }
-                }
-                else
-                {
-                    // Triggered again during the tail: continue the same recording.
-                    synchronized (lock)
-                    {
-                        stopTime = null;
-                    }
-                }
-            }
-            else if (active)
-            {
-                synchronized (lock)
-                {
-                    if (stopTime == null)
-                    {
-                        stopTime = TrcTimer.getCurrentTime() + autoTailTime;
-                    }
-                }
-            }
-            else if (recordingPending && !dumping)
-            {
-                recordingPending = false;
-                dumping = true;
-                new Thread(this::autoDump, instanceName + ".dump").start();
-            }
-        }
-    }   //autoRecordTask
-
-    /**
-     * This method dumps an auto-record recording. It runs on its own thread.
-     */
-    private void autoDump()
-    {
-        try
-        {
-            int sampleCount = getSampleCount();
-            Double endVoltage = TrcRobot.getBatteryVoltage();
-            String header = String.format(
-                Locale.US, "%s: %d samples, battery=%s->%s V", instanceName, sampleCount,
-                recordStartVoltage != null? String.format(Locale.US, "%.2f", recordStartVoltage): "n/a",
-                endVoltage != null? String.format(Locale.US, "%.2f", endVoltage): "n/a");
-
-            if (sampleCount <= maxTraceSamples)
-            {
-                tracer.traceInfo(instanceName, header + ", samples follow.");
-                dump(tracer);
-            }
-            else
-            {
-                String traceLogName = TrcDbgTrace.getTraceLogName();
-
-                if (traceLogName == null)
-                {
-                    tracer.traceWarn(instanceName, header + ", not saved: no trace log is open.");
-                }
-                else
-                {
-                    String filePath =
-                        new File(traceLogName).getParent() + File.separator + TrcTimer.getCurrentTimeString() + "_" +
-                        instanceName + ".csv";
-
-                    if (dumpCsv(filePath))
-                    {
-                        tracer.traceInfo(instanceName, header + ", written to " + filePath);
-                    }
-                    else
-                    {
-                        tracer.traceWarn(instanceName, header + ", failed to write " + filePath);
-                    }
-                }
-            }
-        }
-        finally
-        {
-            dumping = false;
-        }
-    }   //autoDump
 
     /**
      * This method clears the buffer and starts sampling. If the logger is already active, it is restarted.
@@ -467,9 +366,11 @@ public class TrcBufferLogger
         {
             if (active)
             {
+                // Restart: stop the current recording, its samples are discarded below.
                 stopSampling();
             }
 
+            // Empty the ring buffer and cancel any pending stopAfter, then register the sampling task.
             this.source = source;
             head = 0;
             count = 0;
@@ -553,14 +454,21 @@ public class TrcBufferLogger
             {
                 double currTime = TrcTimer.getCurrentTime();
 
+                // Record the sample in the slot at head. Once the buffer is full, this overwrites the oldest sample.
                 timestamps[head] = currTime;
                 source.sample(samples[head]);
+                if (streamWriter != null)
+                {
+                    // The writer copies the values (append must not block), so the slot can be reused later.
+                    streamWriter.append(currTime, samples[head]);
+                }
                 head = (head + 1)%timestamps.length;
                 if (count < timestamps.length)
                 {
                     count++;
                 }
 
+                // stopAfter (or the auto-record tail) ends the recording with this sample once its time is reached.
                 if (stopTime != null && currTime >= stopTime)
                 {
                     stopSampling();
@@ -568,6 +476,23 @@ public class TrcBufferLogger
             }
         }
     }   //samplingTask
+
+    /**
+     * This method fills in a sample from the named columns.
+     *
+     * @param fields specifies the array to fill in.
+     */
+    private void sampleColumns(double[] fields)
+    {
+        for (int i = 0; i < columns.length; i++)
+        {
+            fields[i] = columns[i].source.getAsDouble();
+        }
+    }   //sampleColumns
+
+    //
+    // Reading the samples: getters, trace log dump and CSV file.
+    //
 
     /**
      * This method returns the number of samples in the buffer.
@@ -740,5 +665,245 @@ public class TrcBufferLogger
 
         return String.format(Locale.US, lineFormat, args);
     }   //formatSample
+
+    //
+    // Auto-record: record while a trigger is true, then dump the recording.
+    //
+
+    /**
+     * This method turns on auto-record: the logger records the named columns while the trigger is true, keeps
+     * recording for tailTime after it turns false (turning true again during the tail continues the same recording),
+     * then dumps the recording on a background thread: to the trace log if it has at most the max trace samples,
+     * otherwise to a CSV file in the trace log folder, with a line in the trace log naming the file. The trigger is
+     * checked once per IO loop.
+     *
+     * @param trigger specifies the method that returns true while recording is wanted, null to turn auto-record off.
+     * @param tailTime specifies how long to keep recording after the trigger turns false, in seconds.
+     */
+    public void setAutoRecord(BooleanSupplier trigger, double tailTime)
+    {
+        checkColumns();
+        if (autoRecordTaskObj == null)
+        {
+            autoRecordTaskObj = TrcTaskMgr.createTask(instanceName + ".autoRecordTask", this::autoRecordTask);
+        }
+
+        autoTrigger = trigger;
+        autoTailTime = tailTime;
+        if (trigger != null)
+        {
+            autoRecordTaskObj.registerTask(TrcTaskMgr.TaskType.INPUT_TASK);
+        }
+        else
+        {
+            autoRecordTaskObj.unregisterTask();
+        }
+    }   //setAutoRecord
+
+    /**
+     * This method sets the maximum number of samples auto-record dumps to the trace log; longer recordings go to a
+     * CSV file.
+     *
+     * @param maxTraceSamples specifies the maximum number of samples dumped to the trace log.
+     */
+    public void setMaxTraceSamples(int maxTraceSamples)
+    {
+        this.maxTraceSamples = maxTraceSamples;
+    }   //setMaxTraceSamples
+
+    /**
+     * This method is called once per IO loop while auto-record is on to start, extend, stop and dump recordings.
+     *
+     * @param taskType specifies the type of task being run.
+     * @param runMode specifies the competition mode that is running.
+     * @param slowPeriodicLoop specifies true if it is running the slow periodic loop on the main robot thread,
+     *        false otherwise.
+     */
+    private void autoRecordTask(TrcTaskMgr.TaskType taskType, TrcRobot.RunMode runMode, boolean slowPeriodicLoop)
+    {
+        BooleanSupplier trigger = autoTrigger;
+
+        // One pass of the auto-record cycle (see the class Javadoc). Exactly one of the branches below applies:
+        // trigger true (start or continue), trigger false while active (tail), or not active with a recording
+        // pending (dump).
+        if (trigger != null)
+        {
+            if (trigger.getAsBoolean())
+            {
+                if (!active)
+                {
+                    // Trigger is true but logging is not active. It means we need to start logging.
+                    // Don't restart while the previous recording is being dumped, the dump holds the buffer.
+                    if (!dumping)
+                    {
+                        recordStartVoltage = TrcRobot.getBatteryVoltage();
+                        start(columnSource);
+                        recordingPending = true;
+                    }
+                }
+                else
+                {
+                    // Triggered again during the tail: continue the same recording.
+                    synchronized (lock)
+                    {
+                        stopTime = null;
+                    }
+                }
+            }
+            else if (active)
+            {
+                // Trigger is false but logging is still active. It means we are recording the tail.
+                synchronized (lock)
+                {
+                    // Set the end of the tail only once, when the trigger first turns false. The sampling task stops
+                    // the logger when it is reached.
+                    if (stopTime == null)
+                    {
+                        stopTime = TrcTimer.getCurrentTime() + autoTailTime;
+                    }
+                }
+            }
+            else if (recordingPending && !dumping)
+            {
+                // The tail ended and the sampling task stopped the logger: dump the recording on its own thread
+                // (writing a file or many trace lines takes too long for the IO loop).
+                recordingPending = false;
+                dumping = true;
+                new Thread(this::autoDump, instanceName + ".dump").start();
+            }
+        }
+    }   //autoRecordTask
+
+    /**
+     * This method dumps an auto-record recording. It runs on its own thread.
+     */
+    private void autoDump()
+    {
+        try
+        {
+            int sampleCount = getSampleCount();
+            Double endVoltage = TrcRobot.getBatteryVoltage();
+            String header = String.format(
+                Locale.US, "%s: %d samples, battery=%s->%s V", instanceName, sampleCount,
+                recordStartVoltage != null? String.format(Locale.US, "%.2f", recordStartVoltage): "n/a",
+                endVoltage != null? String.format(Locale.US, "%.2f", endVoltage): "n/a");
+
+            if (sampleCount <= maxTraceSamples)
+            {
+                tracer.traceInfo(instanceName, header + ", samples follow.");
+                dump(tracer);
+            }
+            else
+            {
+                String traceLogName = TrcDbgTrace.getTraceLogName();
+
+                if (traceLogName == null)
+                {
+                    tracer.traceWarn(instanceName, header + ", not saved: no trace log is open.");
+                }
+                else
+                {
+                    String filePath =
+                        new File(traceLogName).getParent() + File.separator + TrcTimer.getEpochTimeString() + "_" +
+                        instanceName + ".csv";
+
+                    if (dumpCsv(filePath))
+                    {
+                        tracer.traceInfo(instanceName, header + ", written to " + filePath);
+                    }
+                    else
+                    {
+                        tracer.traceWarn(instanceName, header + ", failed to write " + filePath);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            dumping = false;
+        }
+    }   //autoDump
+
+    //
+    // Streaming: send every sample to a data log writer as it is taken.
+    //
+
+    /**
+     * This method sets the stream writer: from now on every sample also goes to the writer as it is taken. It begins
+     * the writer with the named columns, and closes the previous writer if any.
+     *
+     * @param writer specifies the stream writer, null to stop streaming.
+     */
+    public void setStreamWriter(TrcDataLogWriter writer)
+    {
+        TrcDataLogWriter prevWriter;
+
+        checkColumns();
+        if (writer != null)
+        {
+            String[] names = new String[columns.length];
+            String[] units = new String[columns.length];
+
+            for (int i = 0; i < columns.length; i++)
+            {
+                names[i] = columns[i].name;
+                units[i] = columns[i].unit;
+            }
+            // Begin the writer before it can get samples. Beginning may open a file, so it's done without the lock.
+            writer.begin(names, units);
+        }
+
+        // Swap the writers under the lock, so the sampling task sees either the old writer or the new one, never a
+        // writer that has been closed.
+        synchronized (lock)
+        {
+            prevWriter = streamWriter;
+            streamWriter = writer;
+        }
+
+        if (prevWriter != null)
+        {
+            // Closing may block until its data is written, so it's done without the lock.
+            prevWriter.close();
+        }
+    }   //setStreamWriter
+
+    /**
+     * This method starts recording the named columns continuously into a wpilog file in the trace log folder, named
+     * "<current time>_<instance name>.wpilog". If the logger is already active, it is restarted.
+     *
+     * @return true if streaming started, false if no trace log is open (then nothing is started).
+     */
+    public boolean startStreaming()
+    {
+        TrcWpiLogWriter writer = TrcWpiLogWriter.createNextToTraceLog(instanceName);
+        boolean started = false;
+
+        checkColumns();
+        if (writer == null)
+        {
+            tracer.traceWarn(instanceName, "Streaming not started: no trace log is open.");
+        }
+        else
+        {
+            setStreamWriter(writer);
+            start();
+            tracer.traceInfo(instanceName, "Streaming to " + writer.getFilePath());
+            started = true;
+        }
+
+        return started;
+    }   //startStreaming
+
+    /**
+     * This method stops sampling and closes the stream writer, which writes out the data not written yet (it may
+     * block until then). Call it before the program ends, e.g. when the competition mode stops, or the last flush
+     * period of data is lost.
+     */
+    public void stopStreaming()
+    {
+        stop();
+        setStreamWriter(null);
+    }   //stopStreaming
 
 }   //class TrcBufferLogger

@@ -1109,7 +1109,7 @@ public class CmdDriveCharacterization extends TrcCommand
         else
         {
             String filePath =
-                new File(traceLogName).getParent() + File.separator + TrcTimer.getCurrentTimeString() + "_" +
+                new File(traceLogName).getParent() + File.separator + TrcTimer.getEpochTimeString() + "_" +
                 instanceName + ".csv";
 
             if (logger.dumpCsv(filePath))

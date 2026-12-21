@@ -26,8 +26,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
@@ -42,24 +41,26 @@ public class TrcTimer
     private static final String moduleName = TrcTimer.class.getSimpleName();
     public static final String DEF_TIME_STRING_FORMAT = "yyyyMMdd@HHmmss";
     public static final TrcDbgTrace staticTracer = new TrcDbgTrace();
+    // Expired time of a timer that is not set. Times on the platform time base can have any value, 0 included.
+    private static final long NOT_SET = Long.MIN_VALUE;
 
     /**
-     * This class encapsulates the state of a timer that must be updated atomically. Therefore, when accessing this
-     * object, you must acquire its synchronized lock.
+     * This class encapsulates the state of a timer that must be updated atomically. Therefore, every update must
+     * hold its synchronized lock. The fields are volatile so single fields can be read without the lock.
      */
     private static class State
     {
-        AtomicLong expiredTimeInMsec = new AtomicLong(0);
-        AtomicBoolean expired = new AtomicBoolean(false);
-        AtomicBoolean canceled = new AtomicBoolean(false);
-        TrcEvent notifyEvent = null;
+        volatile long expiredTimeInMsec = NOT_SET;
+        volatile boolean expired = false;
+        volatile boolean canceled = false;
+        volatile TrcEvent notifyEvent = null;
 
         @Override
         public String toString()
         {
-            return "(expiredTimeMS=" + expiredTimeInMsec.get() +
-                   ",expired=" + expired.get() +
-                   ",canceled=" + canceled.get() +
+            return "(expiredTimeMS=" + expiredTimeInMsec +
+                   ",expired=" + expired +
+                   ",canceled=" + canceled +
                    ",event=" + notifyEvent + ")";
         }   //toString
 
@@ -120,9 +121,9 @@ public class TrcTimer
             // If we are re-arming an active timer, don't notify the event about the cancel.
             //
             cancel(false);
-            state.expiredTimeInMsec.set(TrcTimer.getCurrentTimeMillis() + (long)(time*1000));
-            state.expired.set(false);
-            state.canceled.set(false);
+            state.expiredTimeInMsec = TrcTimer.getCurrentTimeMillis() + (long)(time*1000);
+            state.expired = false;
+            state.canceled = false;
             // Notification callback requires an event. If the caller did not provide one, create one ourselves.
             state.notifyEvent = event != null? event: new TrcEvent(instanceName + ".callbackEvent");
             if (callback != null)
@@ -191,9 +192,9 @@ public class TrcTimer
         {
             if (isActive())
             {
-                state.expiredTimeInMsec.set(0);
-                state.expired.set(false);
-                state.canceled.set(true);
+                state.expiredTimeInMsec = NOT_SET;
+                state.expired = false;
+                state.canceled = true;
                 event = state.notifyEvent;
                 state.notifyEvent = null;
             }
@@ -222,13 +223,14 @@ public class TrcTimer
     }   //cancel
 
     /**
-     * This method returns the expired timestamp in milliseconds. If the timer is not set, it returns 0.
+     * This method returns the expired time in msec on the platform time base (getCurrentTimeMillis). If the timer is
+     * not set, it returns NOT_SET.
      *
      * @return expired timestamp in msec.
      */
     private long getExpiredTimeInMsec()
     {
-        return state.expiredTimeInMsec.get();
+        return state.expiredTimeInMsec;
     }   //getExpiredTimeInMsec
 
     /**
@@ -238,7 +240,7 @@ public class TrcTimer
      */
     public boolean hasExpired()
     {
-        return state.expired.get();
+        return state.expired;
     }   //hasExpired
 
     /**
@@ -248,7 +250,7 @@ public class TrcTimer
      */
     public boolean isCanceled()
     {
-        return state.canceled.get();
+        return state.canceled;
     }   //isCanceled
 
     /**
@@ -262,7 +264,7 @@ public class TrcTimer
 
         synchronized (state)
         {
-            active = state.expiredTimeInMsec.get() > 0 && !state.expired.get() && !state.canceled.get();
+            active = state.expiredTimeInMsec != NOT_SET && !state.expired && !state.canceled;
         }
 
         return active;
@@ -281,11 +283,11 @@ public class TrcTimer
 
         synchronized (state)
         {
-            if (!state.canceled.get() && state.expiredTimeInMsec.get() == expiredTimeInMsec)
+            if (!state.canceled && state.expiredTimeInMsec == expiredTimeInMsec)
             {
-                state.expiredTimeInMsec.set(0);
-                state.expired.set(true);
-                state.canceled.set(false);
+                state.expiredTimeInMsec = NOT_SET;
+                state.expired = true;
+                state.canceled = false;
                 event = state.notifyEvent;
                 state.notifyEvent = null;
             }
@@ -307,10 +309,26 @@ public class TrcTimer
     // Timer Management: It is a singleton. Therefore, everything here are static.
     //
 
-    private static final TrcHighPrecisionTime modeStartTime = new TrcHighPrecisionTime("ModeStartTime");
+    private static volatile LongSupplier platformNanoTime = System::nanoTime;
+    private static volatile double modeStartTime = getCurrentTime();
     private static final ArrayList<TrcTimer> timerList = new ArrayList<>();
     private static Thread timerThread = null;
     private static volatile boolean shuttingDown = false;
+
+    /**
+     * This method sets the platform time source that all of TrcTimer's times are based on: getNanoTime,
+     * getCurrentTime, getCurrentTimeMillis, the mode elapsed time, timers and sleep. It must be a monotonic clock in
+     * nanoseconds, e.g. WPILib RobotController.getFPGATime()*1000. The default is System.nanoTime. Call it once when
+     * the robot program starts, before any timer is set, because changing the source moves all times.
+     *
+     * @param nanoTimeSource specifies the platform time source in nanoseconds, null for the default
+     *        (System.nanoTime).
+     */
+    public static void setPlatformTimeSource(LongSupplier nanoTimeSource)
+    {
+        platformNanoTime = nanoTimeSource != null? nanoTimeSource: System::nanoTime;
+        modeStartTime = getCurrentTime();
+    }   //setPlatformTimeSource
 
     /**
      * This method is called at the start of a competition mode to set the mode start timestamp so that
@@ -318,111 +336,123 @@ public class TrcTimer
      */
     public static void recordModeStartTime()
     {
-        modeStartTime.recordTimestamp();
+        modeStartTime = getCurrentTime();
     }   //recordModeStartTime
 
     /**
      * This method returns the competition mode elapsed time by subtracting mode start time from the current time.
-     * If this method is called before the competition mode is started, the system elapsed time is returned instead.
+     * If this method is called before the competition mode is started, the elapsed time since TrcTimer was loaded
+     * (or since the platform time source was set) is returned instead.
      *
      * @return mode elapsed time in seconds.
      */
     public static double getModeElapsedTime()
     {
-        return modeStartTime.getElapsedTime();
+        return getCurrentTime() - modeStartTime;
     }   //getModeElapsedTime
 
     /**
-     * This method returns the elapsed time in seconds of the specified epoch time from the competition mode start
-     * epoch time.
+     * This method returns the elapsed time in seconds of the specified time from the competition mode start time.
      *
-     * @param epochTime specifies the epoch time to compute the elapsed time from the mode start time.
+     * @param time specifies the time in seconds (from getCurrentTime) to compute the elapsed time from the mode start
+     *        time.
      * @return elapsed time in seconds from last mode start time.
      */
-    public static double getModeElapsedTime(double epochTime)
+    public static double getModeElapsedTime(double time)
     {
-        return modeStartTime.getElapsedTime(epochTime);
+        return time - modeStartTime;
     }   //getModeElapsedTime
 
     /**
-     * Returns the current time in seconds.  Note that while the unit of time of the return value is in seconds,
-     * the precision is in nanoseconds but not necessarily nanosecond resolution (that is, how frequently the value
-     * changes). There is no guarantee except that the resolution is at least as good as that of
-     * System.currentTimeMillis().
+     * This method returns the current time in nanoseconds on the platform time base (see setPlatformTimeSource): a
+     * monotonic clock with an arbitrary origin, not epoch time. On FTC it is System.nanoTime, which the FTC SDK's
+     * frame timestamps also use.
      *
-     * @return the time difference in seconds, between the current time and midnight, January 1, 1970 UTC with
-     *         nanosecond precision.
-     */
-    public static double getCurrentTime()
-    {
-        return modeStartTime.getCurrentTime();
-    }   //getCurrentTime
-
-    /**
-     * This method returns the nanosecond timestamp since a fixed arbitrary time referenced by the Java VM.
-     * Note: this is not epoch time so it is not interchangeable with the time returned from getCurrentTime().
-     *
-     * @return current time in nanosecond.
+     * @return current time in nanoseconds.
      */
     public static long getNanoTime()
     {
-        return System.nanoTime();
+        return platformNanoTime.getAsLong();
     }   //getNanoTime
 
     /**
-     * This method returns the current epoch time in msec.
+     * This method returns the current time in seconds on the platform time base (see getNanoTime). All timing
+     * (timers, elapsed times, timestamps) uses this time base. It is not epoch time: for the date and time of day,
+     * use getEpochTimeMillis or getEpochTimeString.
+     *
+     * @return current time in seconds.
+     */
+    public static double getCurrentTime()
+    {
+        return getNanoTime()/1.0e9;
+    }   //getCurrentTime
+
+    /**
+     * This method returns the current time in msec on the platform time base (see getNanoTime). It is not epoch
+     * time: for the date and time of day, use getEpochTimeMillis.
      *
      * @return current time in msec.
      */
     public static long getCurrentTimeMillis()
     {
-        return System.currentTimeMillis();
+        return getNanoTime()/1000000;
     }   //getCurrentTimeMillis
 
     /**
-     * This method returns the current time stamp with the specified format.
+     * This method returns the current epoch time (wall clock) in msec. Use it only for the date and time of day
+     * (e.g. log file names), never for timing: the system clock can be set or adjusted while the program runs.
      *
-     * @param format specifies the time stamp format.
-     * @return current time stamp string with the specified format.
+     * @return current epoch time in msec.
      */
-    public static String getCurrentTimeString(String format)
+    public static long getEpochTimeMillis()
     {
-        return getTimeString(System.currentTimeMillis(), format);
-    }   //getCurrentTimeString
+        return System.currentTimeMillis();
+    }   //getEpochTimeMillis
 
     /**
-     * This method returns the current time stamp with the default format.
+     * This method returns the current epoch time (wall clock) as a string with the specified format.
      *
-     * @return current time stamp string with the default format.
+     * @param format specifies the time stamp format.
+     * @return current epoch time string with the specified format.
      */
-    public static String getCurrentTimeString()
+    public static String getEpochTimeString(String format)
     {
-        return getCurrentTimeString(DEF_TIME_STRING_FORMAT);
-    }   //getCurrentTimeString
+        return getEpochTimeString(getEpochTimeMillis(), format);
+    }   //getEpochTimeString
 
     /**
-     * This method returns the time stamp of the given epoch time with the specified format.
+     * This method returns the current epoch time (wall clock) as a string with the default format.
      *
-     * @param epochMillis specifies the epoch time in msec (e.g. from getCurrentTimeMillis).
-     * @param format specifies the time stamp format.
-     * @return time stamp string with the specified format.
+     * @return current epoch time string with the default format.
      */
-    public static String getTimeString(long epochMillis, String format)
+    public static String getEpochTimeString()
+    {
+        return getEpochTimeString(DEF_TIME_STRING_FORMAT);
+    }   //getEpochTimeString
+
+    /**
+     * This method returns the given epoch time as a string with the specified format.
+     *
+     * @param epochMillis specifies the epoch time in msec (e.g. from getEpochTimeMillis).
+     * @param format specifies the time stamp format.
+     * @return epoch time string with the specified format.
+     */
+    public static String getEpochTimeString(long epochMillis, String format)
     {
         SimpleDateFormat dateFormat = new SimpleDateFormat(format, Locale.US);
         return dateFormat.format(new Date(epochMillis));
-    }   //getTimeString
+    }   //getEpochTimeString
 
     /**
-     * This method returns the time stamp of the given epoch time with the default format.
+     * This method returns the given epoch time as a string with the default format.
      *
-     * @param epochMillis specifies the epoch time in msec (e.g. from getCurrentTimeMillis).
-     * @return time stamp string with the default format.
+     * @param epochMillis specifies the epoch time in msec (e.g. from getEpochTimeMillis).
+     * @return epoch time string with the default format.
      */
-    public static String getTimeString(long epochMillis)
+    public static String getEpochTimeString(long epochMillis)
     {
-        return getTimeString(epochMillis, DEF_TIME_STRING_FORMAT);
-    }   //getTimeString
+        return getEpochTimeString(epochMillis, DEF_TIME_STRING_FORMAT);
+    }   //getEpochTimeString
 
     /**
      * This method puts the current thread to sleep for the given time in msec. It handles InterruptException where
@@ -432,7 +462,7 @@ public class TrcTimer
      */
     public static void sleep(long milliTime)
     {
-        long wakeupTime = System.currentTimeMillis() + milliTime;
+        long wakeupTime = getCurrentTimeMillis() + milliTime;
 
         while (milliTime > 0)
         {
@@ -443,7 +473,7 @@ public class TrcTimer
             }
             catch (InterruptedException e)
             {
-                milliTime = wakeupTime - System.currentTimeMillis();
+                milliTime = wakeupTime - getCurrentTimeMillis();
             }
         }
     }   //sleep
