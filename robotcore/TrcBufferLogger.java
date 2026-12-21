@@ -43,18 +43,18 @@ import trclib.timer.TrcTimer;
  * trigger: it records while the trigger is true plus a tail, then dumps the recording on a background thread to the
  * trace log, or to a CSV file next to the trace log file if it is long.
  * </p><p>
- * Streaming: with a stream writer (TrcDataLogWriter), every sample also goes to the writer as it is taken, e.g. into
- * a wpilog file that WPILib's tools and AdvantageScope can graph. The writer writes to storage on its own thread, so
- * a crash loses at most its last flush period instead of the whole recording. startStreaming records the named
- * columns continuously into a wpilog file next to the trace log; setStreamWriter streams with any writer, also
- * together with auto-record (then only the triggered recordings are streamed).
+ * Streaming: every sample also goes into the data log (TrcDataLog, the robot mode's wpilog file that WPILib's tools
+ * and AdvantageScope can graph) as it is taken, one entry per column named "<instance name>/<column name>". The data
+ * log writes to storage on its own thread, so a crash loses at most its last flush period instead of the whole
+ * recording. startStreaming records the named columns continuously; setStreamingEnabled streams whatever the logger
+ * records, also together with auto-record (then only the triggered recordings are streamed).
  * </p><p>
  * Life cycle. Sampling is done by the sampling task, which is registered only while the logger is active:
  * <ul>
  * <li>start() / start(source): clears the buffer (head and count back to 0), marks the logger active and registers
  *     the sampling task. Calling it while active restarts the recording from an empty buffer.</li>
- * <li>Each run of the sampling task records one sample (timestamp plus fields) at head, passes it to the stream
- *     writer if there is one, and advances head around the ring buffer.</li>
+ * <li>Each run of the sampling task records one sample (timestamp plus fields) at head, appends it to the data log
+ *     entries if streaming is enabled, and advances head around the ring buffer.</li>
  * <li>stop(): unregisters the sampling task right away. stopAfter(delay): sets stopTime, and the sampling task
  *     stops itself on the first sample at or after it, so the samples up to stopTime are included. Either way the
  *     samples stay in the buffer until the next start.</li>
@@ -68,10 +68,11 @@ import trclib.timer.TrcTimer;
  * thread -> idle once the dump is done. While the dump thread is reading the buffer, a true trigger doesn't start a
  * new recording (that data is not recorded); the next loop after the dump starts it.
  * </p><p>
- * Streaming adds a writer to the sampling task: setStreamWriter begins the writer and from then on every sample also
- * goes to it; setStreamWriter(null) or another writer closes it. startStreaming = setStreamWriter(wpilog writer
- * next to the trace log) + start(); stopStreaming = stop() + setStreamWriter(null). The writer only gets samples
- * while the logger is active.
+ * Streaming adds the data log to the sampling task: setStreamingEnabled(true) creates the data log entries (once)
+ * and from then on every sample is also appended to them; setStreamingEnabled(false) stops that. startStreaming =
+ * setStreamingEnabled(true) + start(); stopStreaming = stop() + setStreamingEnabled(false). The entries only get
+ * samples while the logger is active, and are written only while a data log file is open (the robot code opens it
+ * at mode start and closes it at mode stop).
  * </p>
  */
 public class TrcBufferLogger
@@ -171,8 +172,10 @@ public class TrcBufferLogger
     private volatile boolean dumping = false;
     // Battery voltage at the start of the auto-record recording, shown in the dump header.
     private Double recordStartVoltage = null;
-    // Streaming: the writer that gets every sample as it is taken, null if not streaming. Changed under the lock.
-    private TrcDataLogWriter streamWriter = null;
+    // Streaming: the data log entries of the columns (created on the first enable) and whether samples are appended
+    // to them. Changed under the lock.
+    private TrcDataLog.DoubleEntry[] streamEntries = null;
+    private boolean streamingEnabled = false;
 
     /**
      * Constructor: Creates an instance of the object.
@@ -457,10 +460,14 @@ public class TrcBufferLogger
                 // Record the sample in the slot at head. Once the buffer is full, this overwrites the oldest sample.
                 timestamps[head] = currTime;
                 source.sample(samples[head]);
-                if (streamWriter != null)
+                if (streamingEnabled)
                 {
-                    // The writer copies the values (append must not block), so the slot can be reused later.
-                    streamWriter.append(currTime, samples[head]);
+                    // Append each field to its data log entry with the sample time. The data log copies the values
+                    // into its buffer, so the slot can be reused later.
+                    for (int i = 0; i < streamEntries.length; i++)
+                    {
+                        streamEntries[i].append(samples[head][i], currTime);
+                    }
                 }
                 head = (head + 1)%timestamps.length;
                 if (count < timestamps.length)
@@ -825,70 +832,54 @@ public class TrcBufferLogger
     }   //autoDump
 
     //
-    // Streaming: send every sample to a data log writer as it is taken.
+    // Streaming: append every sample to the data log as it is taken.
     //
 
     /**
-     * This method sets the stream writer: from now on every sample also goes to the writer as it is taken. It begins
-     * the writer with the named columns, and closes the previous writer if any.
+     * This method enables or disables streaming: while enabled, every sample the logger takes is also appended to the
+     * data log (TrcDataLog), one entry per column named "<instance name>/<column name>" with the column's unit. The
+     * entries are created on the first enable. Samples are written only while a data log file is open.
      *
-     * @param writer specifies the stream writer, null to stop streaming.
+     * @param enabled specifies true to enable streaming, false to disable it.
      */
-    public void setStreamWriter(TrcDataLogWriter writer)
+    public void setStreamingEnabled(boolean enabled)
     {
-        TrcDataLogWriter prevWriter;
-
         checkColumns();
-        if (writer != null)
-        {
-            String[] names = new String[columns.length];
-            String[] units = new String[columns.length];
-
-            for (int i = 0; i < columns.length; i++)
-            {
-                names[i] = columns[i].name;
-                units[i] = columns[i].unit;
-            }
-            // Begin the writer before it can get samples. Beginning may open a file, so it's done without the lock.
-            writer.begin(names, units);
-        }
-
-        // Swap the writers under the lock, so the sampling task sees either the old writer or the new one, never a
-        // writer that has been closed.
         synchronized (lock)
         {
-            prevWriter = streamWriter;
-            streamWriter = writer;
+            if (enabled && streamEntries == null)
+            {
+                streamEntries = new TrcDataLog.DoubleEntry[columns.length];
+                for (int i = 0; i < columns.length; i++)
+                {
+                    streamEntries[i] =
+                        new TrcDataLog.DoubleEntry(instanceName + "/" + columns[i].name, columns[i].unit);
+                }
+            }
+            streamingEnabled = enabled;
         }
-
-        if (prevWriter != null)
-        {
-            // Closing may block until its data is written, so it's done without the lock.
-            prevWriter.close();
-        }
-    }   //setStreamWriter
+    }   //setStreamingEnabled
 
     /**
-     * This method starts recording the named columns continuously into a wpilog file in the trace log folder, named
-     * "<current time>_<instance name>.wpilog". If the logger is already active, it is restarted.
+     * This method starts recording the named columns continuously into the data log. If the logger is already active,
+     * it is restarted.
      *
-     * @return true if streaming started, false if no trace log is open (then nothing is started).
+     * @return true if streaming started, false if no data log file is open (then nothing is started).
      */
     public boolean startStreaming()
     {
-        TrcWpiLogWriter writer = TrcWpiLogWriter.createNextToTraceLog(instanceName);
         boolean started = false;
 
         checkColumns();
-        if (writer == null)
+        if (!TrcDataLog.isOpen())
         {
-            tracer.traceWarn(instanceName, "Streaming not started: no trace log is open.");
+            tracer.traceWarn(instanceName, "Streaming not started: no data log is open.");
         }
         else
         {
-            setStreamWriter(writer);
+            setStreamingEnabled(true);
             start();
-            tracer.traceInfo(instanceName, "Streaming to " + writer.getFilePath());
+            tracer.traceInfo(instanceName, "Streaming to " + TrcDataLog.getFilePath());
             started = true;
         }
 
@@ -896,14 +887,12 @@ public class TrcBufferLogger
     }   //startStreaming
 
     /**
-     * This method stops sampling and closes the stream writer, which writes out the data not written yet (it may
-     * block until then). Call it before the program ends, e.g. when the competition mode stops, or the last flush
-     * period of data is lost.
+     * This method stops sampling and streaming. The data log file stays open: the robot code closes it at mode stop.
      */
     public void stopStreaming()
     {
         stop();
-        setStreamWriter(null);
+        setStreamingEnabled(false);
     }   //stopStreaming
 
 }   //class TrcBufferLogger

@@ -927,7 +927,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     public void setFieldPosition(TrcPose2D pose)
     {
         setFieldPosition(pose, false);
-    }   // setFieldPosition
+    }   //setFieldPosition
 
     /**
      * This method returns the robot position relative to <code>pose</code>.
@@ -1200,7 +1200,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         {
             return odometry.velocity.angle;
         }
-    }   //getGyroTurnRate
+    }   //getTurnRate
 
     /**
      * This method resets the drive base odometry. This includes the motor encoders, drive base position, velocity and

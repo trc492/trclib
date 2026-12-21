@@ -24,8 +24,12 @@ package trclib.subsystem;
 
 import java.util.ArrayList;
 
+import trclib.robotcore.TrcDataLog;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
+import trclib.robotcore.TrcRobot;
+import trclib.robotcore.TrcTaskMgr;
+import trclib.timer.TrcTimer;
 
 /**
  * This class implements a generic platform independent subsystem. It is intended to be extended by a subsystem class
@@ -42,12 +46,27 @@ import trclib.robotcore.TrcEvent;
  * preset target (NextTargetUp/NextTargetDown, which also writes the new target to the Dashboard). Stop stops the
  * item without applying parameters.</li>
  * </ol>
+ * <p>
+ * Data log: every subsystem logs its state (powers, currents, positions, targets, ...) into data log entries
+ * (TrcDataLog) in updateDataLog. The data log task (startDataLogTask) calls updateDataLog of every subsystem on the IO
+ * thread once per IO loop, right after the inputs are refreshed, with a slow loop every slow interval. Each entry
+ * caches its last value, so updateStatus displays the logged values on the Dashboard (text and graphs) without
+ * reading the hardware again. The robot code starts the task when the data log or the Dashboard subsystem status is
+ * on; the values are written to the file only while a data log file is open.
+ * </p>
  */
 public abstract class TrcSubsystem<Action>
 {
     private static final String moduleName = TrcSubsystem.class.getSimpleName();
     private static final ArrayList<SubsystemInfo> subsystemList = new ArrayList<>();
     private static String tuneItemName = null;
+    // Data log task (see startDataLogTask).
+    public static final double DEF_DATA_LOG_SLOW_INTERVAL = 0.2;    // in seconds
+    // Mode elapsed time logged with the subsystem state, the time the trace log lines show.
+    private static final TrcDataLog.DoubleEntry modeTimeEntry = new TrcDataLog.DoubleEntry("modeTime", "s");
+    private static TrcTaskMgr.TaskObject dataLogTaskObj = null;
+    private static volatile double dataLogSlowInterval = DEF_DATA_LOG_SLOW_INTERVAL;
+    private static double nextSlowDataLogTime = 0.0;
     protected final String instanceName;
 
     private static class SubsystemInfo
@@ -140,6 +159,18 @@ public abstract class TrcSubsystem<Action>
     public abstract int updateStatus(int lineNum, boolean slowLoop);
 
     /**
+     * This method appends the subsystem state (e.g. powers, positions, targets) to its data log entries
+     * (TrcDataLog.DoubleEntry etc., created once as fields). It is called by the data log task on the IO thread, right
+     * after the inputs are refreshed, so values the platform caches (motor positions and velocities, bulk-cached
+     * sensors) cost no hardware access: append them on every call. Append values that cost a hardware read (e.g. motor
+     * current on FTC, which is not in the bulk cache) only when slowLoop is true. updateStatus can then display the
+     * entries' last values instead of reading the hardware again.
+     *
+     * @param slowLoop specifies true if this is a slow loop (every slow interval), false otherwise.
+     */
+    public abstract void updateDataLog(boolean slowLoop);
+
+    /**
      * This method is called to copy the current tune parameters (e.g. PID, tolerance, target) of the tune item to the
      * Dashboard if the subsystem owns it. Do nothing if the subsystem doesn't own the tune item.
      *
@@ -194,6 +225,8 @@ public abstract class TrcSubsystem<Action>
      */
     public static void clearSubsystemList()
     {
+        // The data log task calls the subsystems in the list, so it stops with them.
+        stopDataLogTask();
         subsystemList.clear();
         tuneItemName = null;
     }   //clearSubsystemList
@@ -303,6 +336,83 @@ public abstract class TrcSubsystem<Action>
 
         return lineNum;
     }   //updateStatusAll
+
+    /**
+     * This method enumerates all subsystems and calls their updateDataLog method.
+     *
+     * @param slowLoop specifies true if this is a slow loop, false otherwise.
+     */
+    public static void updateDataLogAll(boolean slowLoop)
+    {
+        for (SubsystemInfo subsystemInfo: subsystemList)
+        {
+            subsystemInfo.subsystem.updateDataLog(slowLoop);
+        }
+    }   //updateDataLogAll
+
+    /**
+     * This method starts the data log task: once per IO loop, on the IO thread right after the inputs are refreshed,
+     * it logs the mode time and calls updateDataLog of every subsystem, with slowLoop true every slowInterval. It
+     * runs at the IO loop rate because faster would only log repeated values: inputs change when they are refreshed
+     * (e.g. the FTC bulk cache, the FRC CAN status frames). Start it when the data log or the Dashboard subsystem
+     * status is on (updateStatus displays the logged values).
+     *
+     * @param slowInterval specifies the interval of the slow loops in seconds.
+     */
+    public static void startDataLogTask(double slowInterval)
+    {
+        dataLogSlowInterval = slowInterval;
+        // The first run of the task is a slow loop.
+        nextSlowDataLogTime = TrcTimer.getCurrentTime();
+        if (dataLogTaskObj == null)
+        {
+            dataLogTaskObj = TrcTaskMgr.createTask(moduleName + ".dataLogTask", TrcSubsystem::dataLogTask);
+        }
+        dataLogTaskObj.registerTask(TrcTaskMgr.TaskType.INPUT_TASK);
+    }   //startDataLogTask
+
+    /**
+     * This method starts the data log task with a slow loop every DEF_DATA_LOG_SLOW_INTERVAL (the Dashboard update
+     * rate).
+     */
+    public static void startDataLogTask()
+    {
+        startDataLogTask(DEF_DATA_LOG_SLOW_INTERVAL);
+    }   //startDataLogTask
+
+    /**
+     * This method stops the data log task.
+     */
+    public static void stopDataLogTask()
+    {
+        if (dataLogTaskObj != null)
+        {
+            dataLogTaskObj.unregisterTask();
+            dataLogTaskObj = null;
+        }
+    }   //stopDataLogTask
+
+    /**
+     * This method is called once per IO loop while the data log task is on: it logs the mode time and calls
+     * updateDataLog of every subsystem, with slowLoop true when the slow interval has passed.
+     *
+     * @param taskType specifies the type of task being run.
+     * @param runMode specifies the competition mode that is running.
+     * @param slowPeriodicLoop specifies true if it is running the slow periodic loop on the main robot thread,
+     *        false otherwise.
+     */
+    private static void dataLogTask(TrcTaskMgr.TaskType taskType, TrcRobot.RunMode runMode, boolean slowPeriodicLoop)
+    {
+        double currTime = TrcTimer.getCurrentTime();
+        boolean slowLoop = currTime >= nextSlowDataLogTime;
+
+        if (slowLoop)
+        {
+            nextSlowDataLogTime = currTime + dataLogSlowInterval;
+        }
+        modeTimeEntry.append(TrcTimer.getModeElapsedTime(currTime), currTime);
+        updateDataLogAll(slowLoop);
+    }   //dataLogTask
 
     /**
      * This method enumerates all subsystems and calls their publishToDashboard method. Typically, you put code

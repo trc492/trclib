@@ -104,7 +104,6 @@ public class TrcPurePursuitDrive
     private TrcWarpSpace warpSpace;
     private TrcTaskMgr.TaskObject driveTaskObj;
     // Tracer config.
-    private boolean logRobotPoseEvents = false;
     private boolean tracePidInfo = false;
     private boolean verbosePidInfo = false;
     private TrcRobotBattery battery = null;
@@ -128,6 +127,8 @@ public class TrcPurePursuitDrive
     private double timedOutTime;
     private int pathIndex;
     private TrcPose2D referencePose;
+    // Pose of the point the robot is following on the path, relative to referencePose; null if not following a path.
+    private TrcPose2D followingPointPose = null;
     private TrcPose2D relTargetPose;
     private boolean fastModeEnabled = true;
     private Double targetVelocity = null;
@@ -311,17 +312,14 @@ public class TrcPurePursuitDrive
      * This method sets the message tracer for logging trace messages.
      *
      * @param msgLevel specifies the message level.
-     * @param logRobotPoseEvents specifies true to log robot pose events, false otherwise.
      * @param tracePidInfo specifies true to enable tracing of PID info, false otherwise.
      * @param verbosePidInfo specifies true to trace verbose PID info, false otherwise.
      * @param battery specifies the battery object to get battery info for the message.
      */
     public synchronized void setTraceLevel(
-        TrcDbgTrace.MsgLevel msgLevel, boolean logRobotPoseEvents, boolean tracePidInfo, boolean verbosePidInfo,
-        TrcRobotBattery battery)
+        TrcDbgTrace.MsgLevel msgLevel, boolean tracePidInfo, boolean verbosePidInfo, TrcRobotBattery battery)
     {
         tracer.setTraceLevel(msgLevel);
-        this.logRobotPoseEvents = logRobotPoseEvents;
         this.tracePidInfo = tracePidInfo;
         this.verbosePidInfo = verbosePidInfo;
         this.battery = battery;
@@ -331,14 +329,12 @@ public class TrcPurePursuitDrive
      * This method sets the message tracer for logging trace messages.
      *
      * @param msgLevel specifies the message level.
-     * @param logRobotPoseEvents specifies true to log robot pose events, false otherwise.
      * @param tracePidInfo specifies true to enable tracing of PID info, false otherwise.
      * @param verbosePidInfo specifies true to trace verbose PID info, false otherwise.
      */
-    public void setTraceLevel(
-        TrcDbgTrace.MsgLevel msgLevel, boolean logRobotPoseEvents, boolean tracePidInfo, boolean verbosePidInfo)
+    public void setTraceLevel(TrcDbgTrace.MsgLevel msgLevel, boolean tracePidInfo, boolean verbosePidInfo)
     {
-        setTraceLevel(msgLevel, logRobotPoseEvents, tracePidInfo, verbosePidInfo, null);
+        setTraceLevel(msgLevel, tracePidInfo, verbosePidInfo, null);
     }   //setTraceLevel
 
     /**
@@ -579,6 +575,19 @@ public class TrcPurePursuitDrive
 
         return targetFieldPose;
     }   //getTargetFieldPosition
+
+    /**
+     * This method returns the field position of the point the robot is following on the path right now (the point
+     * on the path a lookahead distance ahead of the robot, which the drive steers toward), e.g. for showing it next to
+     * the robot pose in a data log viewer.
+     *
+     * @return field position of the following point, null if not following a path.
+     */
+    public synchronized TrcPose2D getFollowingPointFieldPosition()
+    {
+        return followingPointPose != null && referencePose != null?
+            referencePose.addRelativePose(followingPointPose): null;
+    }   //getFollowingPointFieldPosition
 
     /**
      * This method returns the position target.
@@ -1200,6 +1209,7 @@ public class TrcPurePursuitDrive
         driveTaskObj.unregisterTask();
         driveBase.stop(owner);
         path = null;
+        followingPointPose = null;
         owner = null;
     }   //stop
 
@@ -1231,6 +1241,7 @@ public class TrcPurePursuitDrive
             TrcPose2D absRobotPose = driveBase.getFieldPosition();
             TrcPose2D relRobotPose = absRobotPose.relativeTo(referencePose, true);
             TrcWaypoint targetPoint = getFollowingPoint(relRobotPose);
+            followingPointPose = targetPoint.pose;
             TrcWaypoint segmentStart = path.getWaypoint(pathIndex - 1);
             TrcWaypoint segmentEnd = path.getWaypoint(pathIndex);
             double segmentLength = segmentEnd.distanceTo(segmentStart);
@@ -1337,15 +1348,6 @@ public class TrcPurePursuitDrive
             else
             {
                 driveBase.arcadeDrive(owner, xPosPower, turnPower, false);
-            }
-
-            if (logRobotPoseEvents)
-            {
-                tracer.logEvent(
-                    instanceName, "RobotPose",
-                    "AbsPose=\"" + driveBase.getFieldPosition() +
-                    "\" AbsTarget=\"" + referencePose.addRelativePose(targetPoint.pose) +
-                    "\" Delta=\"" + relTargetPose + "\"");
             }
 
             if (tracePidInfo)

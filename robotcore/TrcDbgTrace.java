@@ -227,31 +227,47 @@ public class TrcDbgTrace
 
             if (fileName != null)
             {
-                String timestamp;
-
-                if (traceLogModeStartEpochTime != null)
-                {
-                    timestamp = TrcTimer.getEpochTimeString(traceLogModeStartEpochTime);
-                }
-                else
-                {
-                    // Log file name: <timestamp>[!<name>].log
-                    String logName = new File(traceLogger.toString()).getName();
-                    int endIndex = logName.indexOf('!');
-
-                    if (endIndex == -1)
-                    {
-                        endIndex = logName.lastIndexOf('.');
-                    }
-                    timestamp = logName.substring(0, endIndex);
-                }
-                newName = timestamp + "!" + fileName;
+                newName = getRenamedLogName(
+                    new File(traceLogger.toString()).getName(), traceLogModeStartEpochTime, fileName);
             }
             traceLogger.closeLogger(newName);
             traceLogger = null;
             traceLogModeStartEpochTime = null;
         }
     }   //closeTraceLog
+
+    /**
+     * This method returns the new name, without extension, of a log file renamed at close: "<timestamp>!<fileName>".
+     * The timestamp is the date-time stamp of the mode start if it was marked, otherwise the one the file was named
+     * with when it was opened. The trace log and the data log (TrcDataLog) are renamed the same way.
+     *
+     * @param currFileName specifies the current file name without folder, "<timestamp>[!<name>].<extension>".
+     * @param modeStartEpochTime specifies the epoch time in msec of the mode start, null if not marked.
+     * @param fileName specifies the new file name without date-time stamp and extension.
+     * @return the new file name without extension.
+     */
+    static String getRenamedLogName(String currFileName, Long modeStartEpochTime, String fileName)
+    {
+        String timestamp;
+
+        if (modeStartEpochTime != null)
+        {
+            timestamp = TrcTimer.getEpochTimeString(modeStartEpochTime);
+        }
+        else
+        {
+            // The timestamp is the part of the current name before '!', or before the extension if there is no '!'.
+            int endIndex = currFileName.indexOf('!');
+
+            if (endIndex == -1)
+            {
+                endIndex = currFileName.lastIndexOf('.');
+            }
+            timestamp = currFileName.substring(0, endIndex);
+        }
+
+        return timestamp + "!" + fileName;
+    }   //getRenamedLogName
 
     /**
      * This method closes and deletes the log file.
@@ -782,85 +798,8 @@ public class TrcDbgTrace
     }   //globalTraceVerbose
 
     /**
-     * This method logs a MsgLevel.MSG entry that contains information about the match. The entry is in XML format
-     * and is intended to be parsed by tools such as TrcTraceLogVisualizer.
-     *
-     * @param callerInstance specifies the name to identify the caller.
-     * @param infoName specifies the name to identify the information.
-     * @param text specifies the message text.
-     */
-    public void logInfo(String callerInstance, String infoName, String text)
-    {
-        traceMsgWorker(callerInstance, 2, MsgLevel.MSG, "<Info name=\"" + infoName + "\" " + text + " />");
-    }   //logInfo
-
-    /**
-     * This method logs a MsgLevel.MSG entry that contains information about the match. The entry is in XML format
-     * and is intended to be parsed by tools such as TrcTraceLogVisualizer.
-     *
-     * @param callerInstance specifies the name to identify the caller.
-     * @param infoName specifies the name to identify the information.
-     * @param format specifies the format string of the message.
-     * @param args specifies the message arguments.
-     */
-    public void logInfo(String callerInstance, String infoName, String format, Object... args)
-    {
-        traceMsgWorker(
-            callerInstance, 2, MsgLevel.MSG,
-            "<Info name=\"" + infoName + "\" " + String.format(format, args) + " />");
-    }   //logInfo
-
-    /**
-     * This method logs a MsgLevel.MSG entry that contains an event. The entry is in XML format and is intended to be
-     * parsed by tools such as TrcTraceLogVisualizer.
-     *
-     * @param callerInstance specifies the name to identify the caller.
-     * @param eventName specifies the name to identify the event.
-     * @param text specifies the message text.
-     */
-    public void logEvent(String callerInstance, String eventName, String text)
-    {
-        traceMsgWorker(
-            callerInstance, 2, MsgLevel.MSG,
-            "<Event name=\"" + eventName + "\" time=\"" + TrcTimer.getModeElapsedTime() + "\" " + text + " />");
-    }   //logEvent
-
-    /**
-     * This method logs a MsgLevel.MSG entry that contains an event. The entry is in XML format and is intended to be
-     * parsed by tools such as TrcTraceLogVisualizer.
-     *
-     * @param callerInstance specifies the name to identify the caller.
-     * @param eventName specifies the name to identify the event.
-     * @param format specifies the format string of the message.
-     * @param args specifies the message arguments.
-     */
-    public void logEvent(String callerInstance, final String eventName, final String format, Object... args)
-    {
-        traceMsgWorker(
-            callerInstance, 2, MsgLevel.MSG,
-            "<Event name=\"" + eventName + "\" time=\"" + TrcTimer.getModeElapsedTime() + "\" " +
-            String.format(format, args) + " />");
-    }   //logEvent
-
-    /**
-     * This method logs a MsgLevel.MSG entry that contains an event. The entry is in XML format and is intended to be
-     * parsed by tools such as TrcTraceLogVisualizer.
-     *
-     * @param callerInstance specifies the name to identify the caller.
-     * @param methodIndex specifies the index to the thread stack to obtain the method name.
-     * @param eventName specifies the name to identify the event.
-     * @param text specifies the message text.
-     */
-    private void logEventInternal(String callerInstance, int methodIndex, String eventName, String text)
-    {
-        traceMsgWorker(
-            callerInstance, methodIndex, MsgLevel.MSG,
-            "<Event name=\"" + eventName + "\" time=\"" + TrcTimer.getModeElapsedTime() + "\" " + text + " />");
-    }   //logEventInternal
-
-    /**
-     * This method logs a pre-state info event using the global tracer. The pre-state info event can be used to
-     * debug a state machine when the state is about to be executed.
+     * This method traces the pre-state info of a state machine: a line marked "vvvvv" with the state about to be
+     * executed, for debugging the state machine.
      *
      * @param name specifies the instance name of the state machine.
      * @param state specifies the current state of the state machine.
@@ -869,14 +808,15 @@ public class TrcDbgTrace
     {
         if (state != null)
         {
-            logEventInternal(name, 3, "StateInfo", "tag=\"vvvvv\" " + name + ".state=\"" + state + "\"");
+            // Method index 2: the caller of this method.
+            traceMsgWorker(name, 2, MsgLevel.MSG, "vvvvv " + name + ".state=" + state);
         }
     }   //tracePreStateInfo
 
     /**
-     * This method logs a post-state info event using the global tracer. The post-state info event can be used to
-     * debug a state machine after the state was executed. If the state involves PID controlled driving, it also
-     * logs the robot's movement. Post-state info contains information of the async operations it has started but not
+     * This method traces the post-state info of a state machine: a line marked "^^^^^" with the state that was
+     * executed, for debugging the state machine. If the state involves PID controlled driving, it also traces the
+     * robot's movement. Post-state info contains information of the async operations it has started but not
      * necessarily finished.
      *
      * @param name specifies the instance name of the state machine.
@@ -892,7 +832,7 @@ public class TrcDbgTrace
     {
         if (state != null)
         {
-            StringBuilder msg = new StringBuilder("tag=\"^^^^^\" " + name + ".state=\"" + state + "\"");
+            StringBuilder msg = new StringBuilder("^^^^^ " + name + ".state=" + state);
 
             if (driveBase != null)
             {
@@ -924,21 +864,22 @@ public class TrcDbgTrace
 
             if (battery != null)
             {
-                msg.append(" volt=\"")
+                msg.append(" volt=")
                    .append(battery.getVoltage())
                    .append("V(")
                    .append(battery.getLowestVoltage())
                    .append("V)");
             }
 
-            logEventInternal(name, 4, "StateInfo", msg.toString());
+            // Method index 3: the caller of tracePostStateInfo, which called this method.
+            traceMsgWorker(name, 3, MsgLevel.MSG, msg.toString());
         }
     }   //tracePostStateInfoWorker
 
     /**
-     * This method logs a post-state info event using the global tracer. The post-state info event can be used to
-     * debug a state machine after the state was executed. If the state involves PID controlled driving, it also
-     * logs the robot's movement. Post-state info contains information of the async operations it has started but not
+     * This method traces the post-state info of a state machine: a line marked "^^^^^" with the state that was
+     * executed, for debugging the state machine. If the state involves PID controlled driving, it also traces the
+     * robot's movement. Post-state info contains information of the async operations it has started but not
      * necessarily finished.
      *
      * @param name specifies the instance name of the state machine.
@@ -956,9 +897,9 @@ public class TrcDbgTrace
     }   //tracePostStateInfo
 
     /**
-     * This method logs a post-state info event using the global tracer. The post-state info event can be used to
-     * debug a state machine after the state was executed. If the state involves PID controlled driving, it also
-     * logs the robot's movement. Post-state info contains information of the async operations it has started but not
+     * This method traces the post-state info of a state machine: a line marked "^^^^^" with the state that was
+     * executed, for debugging the state machine. If the state involves PID controlled driving, it also traces the
+     * robot's movement. Post-state info contains information of the async operations it has started but not
      * necessarily finished.
      *
      * @param name specifies the instance name of the state machine.
@@ -972,9 +913,9 @@ public class TrcDbgTrace
     }   //tracePostStateInfo
 
     /**
-     * This method logs a post-state info event using the global tracer. The post-state info event can be used to
-     * debug a state machine after the state was executed. If the state involves PID controlled driving, it also
-     * logs the robot's movement. Post-state info contains information of the async operations it has started but not
+     * This method traces the post-state info of a state machine: a line marked "^^^^^" with the state that was
+     * executed, for debugging the state machine. If the state involves PID controlled driving, it also traces the
+     * robot's movement. Post-state info contains information of the async operations it has started but not
      * necessarily finished.
      *
      * @param name specifies the instance name of the state machine.
@@ -988,9 +929,9 @@ public class TrcDbgTrace
     }   //tracePostStateInfo
 
     /**
-     * This method logs a post-state info event using the global tracer. The post-state info event can be used to
-     * debug a state machine after the state was executed. If the state involves PID controlled driving, it also
-     * logs the robot's movement. Post-state info contains information of the async operations it has started but not
+     * This method traces the post-state info of a state machine: a line marked "^^^^^" with the state that was
+     * executed, for debugging the state machine. If the state involves PID controlled driving, it also traces the
+     * robot's movement. Post-state info contains information of the async operations it has started but not
      * necessarily finished.
      *
      * @param name specifies the instance name of the state machine.

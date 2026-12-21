@@ -22,33 +22,47 @@
 
 package trclib.robotcore;
 
-import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-
-import trclib.timer.TrcTimer;
+import java.util.HashSet;
 
 /**
- * This class implements a data log writer that writes a WPILib data log file (.wpilog), which WPILib's tools and
- * AdvantageScope can open and graph. It is plain Java with no WPILib dependency, so it works on any platform.
+ * This class implements a writer of WPILib data log files (.wpilog), which WPILib's tools and AdvantageScope can open
+ * and graph. It is plain Java with no WPILib dependency, so it works on any platform. TrcDataLog uses it for the data
+ * log of each robot mode.
  * <p>
- * Each column becomes a "double" entry named "<logName>/<column name>", with its unit (if any) in the entry metadata
- * as {"unit":"<unit>"}. An extra entry "<logName>/modeTime" records, for each sample, the competition mode elapsed
- * time that the trace log prints, so a moment in the graph can be matched to the trace log lines. Record timestamps
- * are in microseconds from the time the log began, so they always increase.
- * </p><p>
- * append only encodes the records into a memory buffer (no file I/O, no memory allocation unless the buffer has to
- * grow); a writer thread writes the buffer to the file every flush period. If the program crashes, at most the last
- * flush period of data is lost.
+ * Life cycle:
+ * <ul>
+ * <li>open: creates the file, writes the file header and starts the writer thread.</li>
+ * <li>startEntry: starts an entry (name, type, metadata) and returns its ID. Entries can be started at any time:
+ *     the wpilog format allows a start record anywhere in the file. addStructSchema logs the schema of a struct type
+ *     once per file, before the first entry of that type.</li>
+ * <li>appendDouble/appendBoolean/appendString/appendDoubles: append a value of an entry with its timestamp. They only
+ *     encode the record into a memory buffer (no file I/O, no memory allocation unless the buffer has to grow), so
+ *     they can be called from any thread, including time critical ones.</li>
+ * <li>The writer thread writes the buffered records to the file every flush period. If the program crashes, at most
+ *     the last flush period of data is lost.</li>
+ * <li>close: wakes the writer thread, which writes out the rest and closes the file. Appending after close has no
+ *     effect.</li>
+ * </ul>
+ * Timestamps are in microseconds and must not be negative (the wpilog format stores them unsigned).
  * </p>
  */
-public class TrcWpiLogWriter implements TrcDataLogWriter
+public class TrcWpiLogWriter
 {
     public static final double DEF_FLUSH_PERIOD = 0.25;     // in seconds
     public static final String FILE_EXTENSION = ".wpilog";
+    // Entry types (WPILib data log type strings).
+    public static final String TYPE_DOUBLE = "double";
+    public static final String TYPE_BOOLEAN = "boolean";
+    public static final String TYPE_STRING = "string";
+    public static final String TYPE_DOUBLE_ARRAY = "double[]";
+    public static final String TYPE_STRUCT_PREFIX = "struct:";
+    private static final String TYPE_STRUCT_SCHEMA = "structschema";
+    private static final String SCHEMA_ENTRY_PREFIX = "/.schema/";
     private static final int DEF_BUFFER_SIZE = 64*1024;
     // File header: magic string, format version 1.0 (minor byte first), then the extra header length and string.
     private static final byte[] MAGIC = "WPILOG".getBytes(StandardCharsets.US_ASCII);
@@ -56,39 +70,50 @@ public class TrcWpiLogWriter implements TrcDataLogWriter
     // Record header byte: lengths minus one of the entry ID (bits 0-1), payload size (bits 2-3) and timestamp
     // (bits 4-6). This writer always uses a 4-byte entry ID, a 4-byte payload size and an 8-byte timestamp.
     private static final byte RECORD_HEADER = (byte) 0x7f;
-    private static final int RECORD_HEADER_SIZE = 1 + 4 + 4 + 8;
-    private static final int DOUBLE_RECORD_SIZE = RECORD_HEADER_SIZE + 8;
+    private static final int RECORD_HEADER_SIZE = Byte.BYTES + Integer.BYTES + Integer.BYTES + Long.BYTES;
     private static final int CONTROL_ENTRY_ID = 0;
     private static final byte CONTROL_START = 0;
-    private static final String TYPE_DOUBLE = "double";
+
+    /**
+     * This enum specifies the writer state. It only moves forward: NEW -> OPEN -> CLOSED, or NEW -> CLOSED if open
+     * fails or close is called first. A closed writer can't be opened again.
+     */
+    private enum State
+    {
+        // Created, open not called yet: nothing can be written.
+        NEW,
+        // File created and writer thread running: entries and values are written.
+        OPEN,
+        // Closed (or the file couldn't be created): nothing more is written.
+        CLOSED
+    }   //enum State
 
     public final TrcDbgTrace tracer = new TrcDbgTrace();
 
     private final String instanceName;
     private final String filePath;
-    private final String logName;
     private final long flushPeriodMs;
     private final Object lock = new Object();
-    // Records waiting to be written, filled by append. The writer thread swaps it with writeBuffer.
+    // Records waiting to be written, filled by the append methods. The writer thread swaps it with writeBuffer.
     private ByteBuffer pendingBuffer = createBuffer(DEF_BUFFER_SIZE);
     // Records being written by the writer thread, only used by it.
     private ByteBuffer writeBuffer = createBuffer(DEF_BUFFER_SIZE);
+    // Struct types whose schema is already in the file.
+    private final HashSet<String> structSchemas = new HashSet<>();
     private FileOutputStream out = null;
     private Thread writerThread = null;
-    private boolean begun = false;
-    private boolean closed = false;
-    private int numColumns = 0;
-    private double startTime = 0.0;
+    private State state = State.NEW;
+    // ID of the last entry started; entry 0 is the control entry, so data entries start at 1.
+    private int lastEntryId = 0;
 
     /**
      * Constructor: Creates an instance of the object.
      *
      * @param instanceName specifies the instance name.
      * @param filePath specifies the path of the log file to create.
-     * @param logName specifies the log name, the prefix of the entry names.
      * @param flushPeriod specifies how often the writer thread writes to the file, in seconds.
      */
-    public TrcWpiLogWriter(String instanceName, String filePath, String logName, double flushPeriod)
+    public TrcWpiLogWriter(String instanceName, String filePath, double flushPeriod)
     {
         if (flushPeriod <= 0.0)
         {
@@ -97,7 +122,6 @@ public class TrcWpiLogWriter implements TrcDataLogWriter
 
         this.instanceName = instanceName;
         this.filePath = filePath;
-        this.logName = logName;
         this.flushPeriodMs = Math.max(1L, Math.round(flushPeriod*1000.0));
     }   //TrcWpiLogWriter
 
@@ -106,34 +130,11 @@ public class TrcWpiLogWriter implements TrcDataLogWriter
      *
      * @param instanceName specifies the instance name.
      * @param filePath specifies the path of the log file to create.
-     * @param logName specifies the log name, the prefix of the entry names.
      */
-    public TrcWpiLogWriter(String instanceName, String filePath, String logName)
+    public TrcWpiLogWriter(String instanceName, String filePath)
     {
-        this(instanceName, filePath, logName, DEF_FLUSH_PERIOD);
+        this(instanceName, filePath, DEF_FLUSH_PERIOD);
     }   //TrcWpiLogWriter
-
-    /**
-     * This method creates a writer for a log file in the trace log folder, named "<current time>_<logName>.wpilog".
-     *
-     * @param logName specifies the log name, used in the file name and as the prefix of the entry names.
-     * @return the created writer, null if no trace log is open.
-     */
-    public static TrcWpiLogWriter createNextToTraceLog(String logName)
-    {
-        String traceLogName = TrcDbgTrace.getTraceLogName();
-        TrcWpiLogWriter writer = null;
-
-        if (traceLogName != null)
-        {
-            String filePath =
-                new File(traceLogName).getParent() + File.separator + TrcTimer.getEpochTimeString() + "_" +
-                logName + FILE_EXTENSION;
-            writer = new TrcWpiLogWriter(logName + ".wpilog", filePath, logName);
-        }
-
-        return writer;
-    }   //createNextToTraceLog
 
     /**
      * This method returns the instance name.
@@ -156,28 +157,21 @@ public class TrcWpiLogWriter implements TrcDataLogWriter
         return filePath;
     }   //getFilePath
 
-    //
-    // Implements TrcDataLogWriter interface.
-    //
-
     /**
-     * This method creates the log file, writes the file header and starts an entry for each column and for the mode
-     * time, then starts the writer thread. If the file can't be created, it logs a warning and the writer drops all
-     * data.
+     * This method creates the log file, writes the file header and starts the writer thread. It can be called only
+     * once, on a new writer.
      *
-     * @param names specifies the column names.
-     * @param units specifies the column units, an element is null if the column has no unit.
+     * @param extraHeader specifies the extra header string of the file (free text, e.g. what the log is).
+     * @return true if the file was created, false if it failed (a warning is logged and the writer drops all data).
      */
-    @Override
-    public void begin(String[] names, String[] units)
+    public boolean open(String extraHeader)
     {
         synchronized (lock)
         {
-            if (begun)
+            if (state != State.NEW)
             {
-                throw new IllegalStateException(instanceName + ": begin was already called.");
+                throw new IllegalStateException(instanceName + ": open was already called or the writer is closed.");
             }
-            begun = true;
 
             try
             {
@@ -186,75 +180,194 @@ public class TrcWpiLogWriter implements TrcDataLogWriter
             catch (IOException e)
             {
                 tracer.traceWarn(instanceName, "Failed to create %s (%s), data is not logged.", filePath, e);
-                closed = true;
-                return;
+                state = State.CLOSED;
+                return false;
             }
+            state = State.OPEN;
 
-            numColumns = names.length;
-            startTime = TrcTimer.getCurrentTime();
-            byte[] extraHeader = (
-                "TRC " + logName + ", start time " + TrcTimer.getEpochTimeString()).getBytes(StandardCharsets.UTF_8);
-            ensureCapacity(MAGIC.length + 2 + 4 + extraHeader.length);
+            // The file header goes first in the buffer, so the writer thread writes it before any record.
+            byte[] headerBytes = extraHeader.getBytes(StandardCharsets.UTF_8);
+            ensureCapacity(MAGIC.length + Short.BYTES + Integer.BYTES + headerBytes.length);
             pendingBuffer.put(MAGIC);
             pendingBuffer.putShort(VERSION);
-            pendingBuffer.putInt(extraHeader.length);
-            pendingBuffer.put(extraHeader);
-            // Entry IDs: columns are 1 to numColumns, the mode time is numColumns + 1.
-            for (int i = 0; i < numColumns; i++)
-            {
-                putStartRecord(
-                    i + 1, logName + "/" + names[i], units != null && units[i] != null? unitMetadata(units[i]): "");
-            }
-            putStartRecord(numColumns + 1, logName + "/modeTime", unitMetadata("s"));
+            pendingBuffer.putInt(headerBytes.length);
+            pendingBuffer.put(headerBytes);
 
             writerThread = new Thread(this::writerTask, instanceName + ".writer");
             writerThread.start();
+            return true;
         }
-    }   //begin
+    }   //open
 
     /**
-     * This method appends a sample: one record per column plus the mode time record. It only encodes the records
-     * into a memory buffer.
+     * This method checks if the writer is open, i.e. it was opened successfully and is not closed yet (OPEN state).
      *
-     * @param timestamp specifies the sample time in seconds (TrcTimer.getCurrentTime()).
-     * @param values specifies the column values, in column order.
+     * @return true if the writer is open, false otherwise.
      */
-    @Override
-    public void append(double timestamp, double[] values)
+    public boolean isOpen()
     {
         synchronized (lock)
         {
-            if (begun && !closed)
-            {
-                long micros = Math.max(0L, Math.round((timestamp - startTime)*1.0e6));
-
-                ensureCapacity((numColumns + 1)*DOUBLE_RECORD_SIZE);
-                for (int i = 0; i < numColumns; i++)
-                {
-                    putDoubleRecord(i + 1, micros, values[i]);
-                }
-                putDoubleRecord(numColumns + 1, micros, TrcTimer.getModeElapsedTime(timestamp));
-            }
+            return state == State.OPEN;
         }
-    }   //append
+    }   //isOpen
 
     /**
-     * This method writes out the data not written yet, stops the writer thread and closes the file. It blocks until
-     * the last data is written.
+     * This method starts an entry: it gives it the next entry ID and writes its start record.
+     *
+     * @param name specifies the entry name, e.g. "Intake/current".
+     * @param type specifies the entry type, e.g. TYPE_DOUBLE or TYPE_STRUCT_PREFIX + "Pose2d".
+     * @param metadata specifies the entry metadata, e.g. {"unit":"A"}, empty if none.
+     * @param micros specifies the timestamp of the start record in microseconds.
+     * @return the entry ID, 0 if the writer is not open (appending to entry 0 does nothing).
      */
-    @Override
+    public int startEntry(String name, String type, String metadata, long micros)
+    {
+        synchronized (lock)
+        {
+            int entryId = 0;
+
+            if (state == State.OPEN)
+            {
+                entryId = ++lastEntryId;
+                putStartRecord(entryId, name, type, metadata, micros);
+            }
+
+            return entryId;
+        }
+    }   //startEntry
+
+    /**
+     * This method logs the schema of a struct type in the file, once: an entry "/.schema/struct:<typeName>" of type
+     * "structschema" with the schema text as its only value (WPILib's struct format, e.g. "double x;double y"). The
+     * schemas of the struct types it uses must be added first. It does nothing if the schema is already in the file.
+     *
+     * @param typeName specifies the struct type name, e.g. "Translation2d".
+     * @param schema specifies the struct schema.
+     * @param micros specifies the timestamp of the records in microseconds.
+     */
+    public void addStructSchema(String typeName, String schema, long micros)
+    {
+        synchronized (lock)
+        {
+            if (state == State.OPEN && structSchemas.add(typeName))
+            {
+                int entryId = startEntry(
+                    SCHEMA_ENTRY_PREFIX + TYPE_STRUCT_PREFIX + typeName, TYPE_STRUCT_SCHEMA, "", micros);
+                byte[] schemaBytes = schema.getBytes(StandardCharsets.UTF_8);
+
+                ensureCapacity(RECORD_HEADER_SIZE + schemaBytes.length);
+                putRecordHeader(entryId, schemaBytes.length, micros);
+                pendingBuffer.put(schemaBytes);
+            }
+        }
+    }   //addStructSchema
+
+    /**
+     * This method appends a value of a "double" entry.
+     *
+     * @param entryId specifies the entry ID (from startEntry).
+     * @param micros specifies the timestamp in microseconds.
+     * @param value specifies the value.
+     */
+    public void appendDouble(int entryId, long micros, double value)
+    {
+        synchronized (lock)
+        {
+            if (entryId > 0 && state == State.OPEN)
+            {
+                ensureCapacity(RECORD_HEADER_SIZE + Double.BYTES);
+                putRecordHeader(entryId, Double.BYTES, micros);
+                pendingBuffer.putDouble(value);
+            }
+        }
+    }   //appendDouble
+
+    /**
+     * This method appends a value of a "boolean" entry.
+     *
+     * @param entryId specifies the entry ID (from startEntry).
+     * @param micros specifies the timestamp in microseconds.
+     * @param value specifies the value.
+     */
+    public void appendBoolean(int entryId, long micros, boolean value)
+    {
+        synchronized (lock)
+        {
+            if (entryId > 0 && state == State.OPEN)
+            {
+                ensureCapacity(RECORD_HEADER_SIZE + Byte.BYTES);
+                putRecordHeader(entryId, Byte.BYTES, micros);
+                pendingBuffer.put((byte) (value? 1: 0));
+            }
+        }
+    }   //appendBoolean
+
+    /**
+     * This method appends a value of a "string" entry.
+     *
+     * @param entryId specifies the entry ID (from startEntry).
+     * @param micros specifies the timestamp in microseconds.
+     * @param value specifies the value.
+     */
+    public void appendString(int entryId, long micros, String value)
+    {
+        byte[] valueBytes = value.getBytes(StandardCharsets.UTF_8);
+
+        synchronized (lock)
+        {
+            if (entryId > 0 && state == State.OPEN)
+            {
+                ensureCapacity(RECORD_HEADER_SIZE + valueBytes.length);
+                putRecordHeader(entryId, valueBytes.length, micros);
+                pendingBuffer.put(valueBytes);
+            }
+        }
+    }   //appendString
+
+    /**
+     * This method appends a value made of doubles: a "double[]" entry, or a struct entry whose fields are all
+     * doubles (e.g. Pose2d: translation x, y, rotation value), which is encoded the same way.
+     *
+     * @param entryId specifies the entry ID (from startEntry).
+     * @param micros specifies the timestamp in microseconds.
+     * @param values specifies the array holding the doubles.
+     * @param count specifies how many doubles of the array to write, from the first one.
+     */
+    public void appendDoubles(int entryId, long micros, double[] values, int count)
+    {
+        synchronized (lock)
+        {
+            if (entryId > 0 && state == State.OPEN)
+            {
+                ensureCapacity(RECORD_HEADER_SIZE + count*Double.BYTES);
+                putRecordHeader(entryId, count*Double.BYTES, micros);
+                for (int i = 0; i < count; i++)
+                {
+                    pendingBuffer.putDouble(values[i]);
+                }
+            }
+        }
+    }   //appendDoubles
+
+    /**
+     * This method closes the writer: the writer thread writes out the data not written yet and closes the file. It
+     * blocks until the last data is written.
+     */
     public void close()
     {
         Thread thread;
 
         synchronized (lock)
         {
-            if (closed)
+            if (state == State.CLOSED)
             {
                 return;
             }
-            closed = true;
+            // From NEW (never opened) there is no file or writer thread: the writer just becomes unusable.
+            state = State.CLOSED;
             thread = writerThread;
+            // Wake the writer thread up from its flush period wait, so it writes the rest right away.
             lock.notifyAll();
         }
 
@@ -285,17 +398,6 @@ public class TrcWpiLogWriter implements TrcDataLogWriter
     {
         return ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
     }   //createBuffer
-
-    /**
-     * This method returns the metadata of an entry with a unit.
-     *
-     * @param unit specifies the unit.
-     * @return the metadata string.
-     */
-    private static String unitMetadata(String unit)
-    {
-        return "{\"unit\":\"" + unit.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
-    }   //unitMetadata
 
     /**
      * This method makes sure the pending buffer has room for the specified number of bytes, growing it if needed. It
@@ -330,35 +432,26 @@ public class TrcWpiLogWriter implements TrcDataLogWriter
     }   //putRecordHeader
 
     /**
-     * This method writes a "double" data record. It must be called with the lock held and room in the buffer.
-     *
-     * @param entryId specifies the entry ID.
-     * @param micros specifies the timestamp in microseconds.
-     * @param value specifies the value.
-     */
-    private void putDoubleRecord(int entryId, long micros, double value)
-    {
-        putRecordHeader(entryId, 8, micros);
-        pendingBuffer.putDouble(value);
-    }   //putDoubleRecord
-
-    /**
-     * This method writes a control record that starts a "double" entry, at timestamp 0. It must be called with the
-     * lock held.
+     * This method writes a control record that starts an entry. It must be called with the lock held.
      *
      * @param entryId specifies the entry ID.
      * @param name specifies the entry name.
+     * @param type specifies the entry type.
      * @param metadata specifies the entry metadata, empty if none.
+     * @param micros specifies the timestamp in microseconds.
      */
-    private void putStartRecord(int entryId, String name, String metadata)
+    private void putStartRecord(int entryId, String name, String type, String metadata, long micros)
     {
         byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
-        byte[] typeBytes = TYPE_DOUBLE.getBytes(StandardCharsets.UTF_8);
+        byte[] typeBytes = type.getBytes(StandardCharsets.UTF_8);
         byte[] metadataBytes = metadata.getBytes(StandardCharsets.UTF_8);
-        int payloadSize = 1 + 4 + 4 + nameBytes.length + 4 + typeBytes.length + 4 + metadataBytes.length;
+        // Payload: control type, entry ID, then name, type and metadata, each as a length and its bytes.
+        int payloadSize =
+            Byte.BYTES + Integer.BYTES + Integer.BYTES + nameBytes.length + Integer.BYTES + typeBytes.length +
+            Integer.BYTES + metadataBytes.length;
 
         ensureCapacity(RECORD_HEADER_SIZE + payloadSize);
-        putRecordHeader(CONTROL_ENTRY_ID, payloadSize, 0L);
+        putRecordHeader(CONTROL_ENTRY_ID, payloadSize, micros);
         pendingBuffer.put(CONTROL_START);
         pendingBuffer.putInt(entryId);
         pendingBuffer.putInt(nameBytes.length);
@@ -375,7 +468,8 @@ public class TrcWpiLogWriter implements TrcDataLogWriter
 
     /**
      * This method runs on the writer thread: every flush period it takes the pending records and writes them to the
-     * file, until the writer is closed, then writes the rest and closes the file.
+     * file, until the writer is closed, then writes the rest and closes the file. The records are swapped out under
+     * the lock and written without it, so the append methods never wait for the file.
      */
     private void writerTask()
     {
@@ -386,7 +480,7 @@ public class TrcWpiLogWriter implements TrcDataLogWriter
         {
             synchronized (lock)
             {
-                if (!closed)
+                if (state != State.CLOSED)
                 {
                     try
                     {
@@ -394,14 +488,14 @@ public class TrcWpiLogWriter implements TrcDataLogWriter
                     }
                     catch (InterruptedException e)
                     {
-                        closed = true;
+                        state = State.CLOSED;
                     }
                 }
                 // Take the pending records: the empty write buffer becomes the pending buffer.
                 ByteBuffer records = pendingBuffer;
                 pendingBuffer = writeBuffer;
                 writeBuffer = records;
-                done = closed;
+                done = state == State.CLOSED;
             }
 
             if (writeBuffer.position() > 0 && !writeFailed)

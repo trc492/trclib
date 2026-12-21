@@ -88,7 +88,6 @@ public class TrcPidDrive
     private final TrcTaskMgr.TaskObject driveTaskObj;
     private final TrcTaskMgr.TaskObject stopTaskObj;
     // Tracer config.
-    private boolean logRobotPoseEvents = false;
     private boolean tracePidInfo = false;
     private boolean verbosePidInfo = false;
     private TrcRobotBattery battery = null;
@@ -269,17 +268,14 @@ public class TrcPidDrive
      * This method sets the message tracer for logging trace messages.
      *
      * @param msgLevel specifies the message level.
-     * @param logRobotPoseEvents specifies true to log robot pose events, false otherwise.
      * @param tracePidInfo specifies true to enable tracing of PID info, false otherwise.
      * @param verbosePidInfo specifies true to trace verbose PID info, false otherwise.
      * @param battery specifies the battery object to get battery info for the message.
      */
     public synchronized void setTraceLevel(
-        TrcDbgTrace.MsgLevel msgLevel, boolean logRobotPoseEvents, boolean tracePidInfo, boolean verbosePidInfo,
-        TrcRobotBattery battery)
+        TrcDbgTrace.MsgLevel msgLevel, boolean tracePidInfo, boolean verbosePidInfo, TrcRobotBattery battery)
     {
         tracer.setTraceLevel(msgLevel);
-        this.logRobotPoseEvents = logRobotPoseEvents;
         this.tracePidInfo = tracePidInfo;
         this.verbosePidInfo = verbosePidInfo;
         this.battery = battery;
@@ -289,14 +285,12 @@ public class TrcPidDrive
      * This method sets the message tracer for logging trace messages.
      *
      * @param msgLevel specifies the message level.
-     * @param logRobotPoseEvents specifies true to log robot pose events, false otherwise.
      * @param tracePidInfo specifies true to enable tracing of PID info, false otherwise.
      * @param verbosePidInfo specifies true to trace verbose PID info, false otherwise.
      */
-    public void setTraceLevel(
-        TrcDbgTrace.MsgLevel msgLevel, boolean logRobotPoseEvents, boolean tracePidInfo, boolean verbosePidInfo)
+    public void setTraceLevel(TrcDbgTrace.MsgLevel msgLevel, boolean tracePidInfo, boolean verbosePidInfo)
     {
-        setTraceLevel(msgLevel, logRobotPoseEvents, tracePidInfo, verbosePidInfo, null);
+        setTraceLevel(msgLevel, tracePidInfo, verbosePidInfo, null);
     }   //setTraceLevel
 
     /**
@@ -1491,14 +1485,6 @@ public class TrcPidDrive
             driveBase.curveDrive(owner, xPower, turnPower, false);
             pidDriveTaskProfiler.recordProfilePointElapsedTime("CurveTurn", startNanoTime, true);
         }
-
-        startNanoTime = TrcTimer.getNanoTime();
-        if (logRobotPoseEvents)
-        {
-            tracer.logEvent(
-                instanceName, "RobotPose", "pose=\"" + driveBase.getFieldPosition() + "\"");
-        }
-        pidDriveTaskProfiler.recordProfilePointElapsedTime("LogPoseEvent", startNanoTime, true);
 
         startNanoTime = TrcTimer.getNanoTime();
         if (tracePidInfo)
