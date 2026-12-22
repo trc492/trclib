@@ -44,14 +44,15 @@ import trclib.timer.TrcTimer;
 
 /**
  * This class implements a mechanism characterization command. It finds the control gains of a mechanism (e.g. a
- * flywheel, a turret) by driving its motor with open-loop power and measuring how the mechanism responds. The motor's
- * followers get the same power as in normal operation, so the result is for the whole mechanism with all its motors,
- * and the gains are for the motor's own PID control.
+ * flywheel, a turret, an elevator, an arm) by driving its motor with open-loop power and measuring how the mechanism
+ * responds. The motor's followers get the same power as in normal operation, so the result is for the whole mechanism
+ * with all its motors, and the gains are for the motor's own PID control.
  * <p>
  * The model (see TrcMotorModel): to move the mechanism at velocity v while accelerating at a, the motor needs
  * u = kS*sign(v) + kV*v + kA*a. u is in volts (power times battery voltage), or in power for a motor whose power is a
  * command to its own controller (e.g. a CR servo, see Params.setPowerModel). Velocity and acceleration are in the
- * motor's scaled units (e.g. revolutions or degrees per second).
+ * motor's scaled units (e.g. revolutions or degrees per second). An elevator or an arm also carries a gravity load:
+ * u gets kG*g more, with g = 1 for an elevator and g = cos(angle from horizontal) for an arm (Params.getGravity).
  * </p>
  * <p>
  * Runs, in this order: quasistatic forward, quasistatic backward, dynamic forward, dynamic backward.
@@ -67,15 +68,24 @@ import trclib.timer.TrcTimer;
  *       moves the mechanism slowly to the lower end; each run then goes to the other end, and stops early enough to
  *       stop inside the range. The step voltage is worked out from the quasistatic runs so the step still has room
  *       to accelerate, up to DEF_STEP_VOLTAGE. The motor's soft limits stay as a backstop.</li>
+ *   <li>Elevator and arm: as a position mechanism, plus holding against gravity. Before anything else, the command
+ *       finds the power that holds the mechanism up: it ramps the voltage up slowly until the mechanism starts
+ *       rising (u_up = kG*g + kS; from below the travel range, until it reaches the lower end), then down until it
+ *       starts falling (u_down = kG*g - kS), so kG is (u_up + u_down)/(g_up + g_down). From then on, the hold
+ *       voltage kG*g at the current position is added to everything the command applies: the runs, the move to the
+ *       lower end, and the rests (plus a gentle correction toward the position where the rest started), so the
+ *       mechanism doesn't fall when the run voltage is 0. The fit finds kG again from the runs: that kG is the
+ *       result.</li>
  *   <li>Before each run, the mechanism comes to a stop (a flywheel may take seconds to coast down).</li>
  * </ul>
  * </p>
  * <p>
  * Position, velocity and power of the motor and the battery voltage are recorded at every IO loop. After the last
- * run, the model is fitted (forward, backward and both together; both together is the recommended set) and the
- * feedback gains are computed with LQR: the velocity PID kP for a velocity mechanism, the position PID kP and kD for a
- * position mechanism. The results go to the trace log, and the samples to a CSV file in the trace log folder. With
- * gains in volts, the PID needs voltage gain enabled (TrcMotor.PidParams.setVoltageGainEnabled).
+ * run, the model is fitted (forward, backward and both together; both together is the recommended set; with gravity,
+ * only both together, since in one direction kS and kG can't be told apart) and the feedback gains are computed with
+ * LQR: the velocity PID kP for a velocity mechanism, the position PID kP and kD for a position mechanism, elevator or
+ * arm. The results go to the trace log, and the samples to a CSV file in the trace log folder. With gains in volts,
+ * the PID needs voltage gain enabled (TrcMotor.PidParams.setVoltageGainEnabled).
  * </p>
  */
 public class CmdMechanismCharacterization extends TrcCommand
@@ -89,6 +99,14 @@ public class CmdMechanismCharacterization extends TrcCommand
     private static final double QUASISTATIC_MAX_VOLTAGE = 10.0;     //in volts
     // Voltage of the slow move of a position mechanism to the lower end of its travel.
     private static final double MOVE_TO_START_VOLTAGE   = 2.0;      //in volts
+    // Elevator and arm: the hold search sees the mechanism start to rise (or fall) once it has moved this fraction of
+    // the travel range. The rest correction applies HOLD_CORRECTION_VOLTAGE at an error of HOLD_CORRECTION_RATIO of
+    // the travel range. A hold estimate needs g_up + g_down of at least MIN_HOLD_GRAVITY (an arm near vertical has
+    // almost no gravity load to measure).
+    private static final double MOTION_RATIO            = 0.01;
+    private static final double HOLD_CORRECTION_VOLTAGE = 1.0;      //in volts
+    private static final double HOLD_CORRECTION_RATIO   = 0.05;
+    private static final double MIN_HOLD_GRAVITY        = 0.2;
     // Before a run, the mechanism rests at least REST_TIME and until its speed is below STILL_VELOCITY_RATIO of the
     // top speed so far (at most STILL_TIMEOUT).
     private static final double REST_TIME               = 1.0;      //in seconds
@@ -129,17 +147,21 @@ public class CmdMechanismCharacterization extends TrcCommand
     public enum MechanismType
     {
         Velocity,
-        Position
+        Position,
+        Elevator,
+        Arm
     }   //enum MechanismType
 
     /**
-     * This class contains the characterization parameters. Create it with forVelocity or forPosition.
+     * This class contains the characterization parameters. Create it with forVelocity, forPosition, forElevator or
+     * forArm.
      */
     public static class Params
     {
         public final MechanismType mechanismType;
         public final double lowerPos;
         public final double upperPos;
+        public final double horizontalPos;
         public boolean powerModel = false;
         public double maxPower = 1.0;
         public double runTimeout = DEF_RUN_TIMEOUT;
@@ -151,14 +173,22 @@ public class CmdMechanismCharacterization extends TrcCommand
          * Constructor: Creates an instance of the object.
          *
          * @param mechanismType specifies the mechanism type.
-         * @param lowerPos specifies the lower end of the travel range (position mechanism only).
-         * @param upperPos specifies the upper end of the travel range (position mechanism only).
+         * @param lowerPos specifies the lower end of the travel range (not used by a velocity mechanism).
+         * @param upperPos specifies the upper end of the travel range (not used by a velocity mechanism).
+         * @param horizontalPos specifies the position where an arm is horizontal (arm only).
+         * @throws IllegalArgumentException if a mechanism with a travel range has lowerPos not less than upperPos.
          */
-        private Params(MechanismType mechanismType, double lowerPos, double upperPos)
+        private Params(MechanismType mechanismType, double lowerPos, double upperPos, double horizontalPos)
         {
+            if (mechanismType != MechanismType.Velocity && lowerPos >= upperPos)
+            {
+                throw new IllegalArgumentException("lowerPos must be less than upperPos.");
+            }
+
             this.mechanismType = mechanismType;
             this.lowerPos = lowerPos;
             this.upperPos = upperPos;
+            this.horizontalPos = horizontalPos;
         }   //Params
 
         /**
@@ -169,7 +199,7 @@ public class CmdMechanismCharacterization extends TrcCommand
          */
         public static Params forVelocity()
         {
-            return new Params(MechanismType.Velocity, 0.0, 0.0);
+            return new Params(MechanismType.Velocity, 0.0, 0.0, 0.0);
         }   //forVelocity
 
         /**
@@ -183,13 +213,39 @@ public class CmdMechanismCharacterization extends TrcCommand
          */
         public static Params forPosition(double lowerPos, double upperPos)
         {
-            if (lowerPos >= upperPos)
-            {
-                throw new IllegalArgumentException("lowerPos must be less than upperPos.");
-            }
-
-            return new Params(MechanismType.Position, lowerPos, upperPos);
+            return new Params(MechanismType.Position, lowerPos, upperPos, 0.0);
         }   //forPosition
+
+        /**
+         * This method creates the parameters of an elevator (a constant gravity load, e.g. a lift or a telescope arm
+         * extension). The runs stay within the travel range, usually the soft limits; positive is up.
+         *
+         * @param lowerPos specifies the lower end of the travel range in the motor's scaled units.
+         * @param upperPos specifies the upper end of the travel range in the motor's scaled units.
+         * @return parameters.
+         * @throws IllegalArgumentException if lowerPos is not less than upperPos.
+         */
+        public static Params forElevator(double lowerPos, double upperPos)
+        {
+            return new Params(MechanismType.Elevator, lowerPos, upperPos, 0.0);
+        }   //forElevator
+
+        /**
+         * This method creates the parameters of an arm (a gravity load that changes with the angle). The runs stay
+         * within the travel range, usually the soft limits; positive raises the arm from the lower end.
+         *
+         * @param lowerPos specifies the lower end of the travel range in degrees (the motor's scaled units must be
+         *        degrees).
+         * @param upperPos specifies the upper end of the travel range in degrees.
+         * @param horizontalPos specifies the motor position in degrees where the arm is horizontal (gravity load
+         *        largest).
+         * @return parameters.
+         * @throws IllegalArgumentException if lowerPos is not less than upperPos.
+         */
+        public static Params forArm(double lowerPos, double upperPos, double horizontalPos)
+        {
+            return new Params(MechanismType.Arm, lowerPos, upperPos, horizontalPos);
+        }   //forArm
 
         /**
          * This method returns the parameters in string form.
@@ -201,11 +257,44 @@ public class CmdMechanismCharacterization extends TrcCommand
         {
             return String.format(
                 Locale.US,
-                "type=%s, range=[%.2f, %.2f], powerModel=%s, maxPower=%.2f, runTimeout=%.1f, maxPosError=%s, " +
-                "maxControlEffort=%.1f, controlPeriod=%.3f",
-                mechanismType, lowerPos, upperPos, powerModel, maxPower, runTimeout, maxPosError, maxControlEffort,
-                controlPeriod);
+                "type=%s, range=[%.2f, %.2f], horizontalPos=%.2f, powerModel=%s, maxPower=%.2f, runTimeout=%.1f, " +
+                "maxPosError=%s, maxControlEffort=%.1f, controlPeriod=%.3f",
+                mechanismType, lowerPos, upperPos, horizontalPos, powerModel, maxPower, runTimeout, maxPosError,
+                maxControlEffort, controlPeriod);
         }   //toString
+
+        /**
+         * This method checks if the mechanism runs between the ends of a travel range (position, elevator, arm).
+         *
+         * @return true if it has a travel range, false for a velocity mechanism.
+         */
+        public boolean hasTravelRange()
+        {
+            return mechanismType != MechanismType.Velocity;
+        }   //hasTravelRange
+
+        /**
+         * This method checks if the mechanism carries a gravity load (elevator, arm).
+         *
+         * @return true if it has a gravity load, false otherwise.
+         */
+        public boolean hasGravity()
+        {
+            return mechanismType == MechanismType.Elevator || mechanismType == MechanismType.Arm;
+        }   //hasGravity
+
+        /**
+         * This method returns the gravity factor g at a position: the model's gravity term is kG*g. Teamcode can use
+         * it to apply the fitted kG (e.g. in TrcMotor.setPositionPidPowerComp).
+         *
+         * @param position specifies the mechanism position in the motor's scaled units (degrees for an arm).
+         * @return 1 for an elevator, cos(position - horizontalPos) for an arm, 0 for a mechanism without gravity.
+         */
+        public double getGravity(double position)
+        {
+            return mechanismType == MechanismType.Elevator? 1.0:
+                   mechanismType == MechanismType.Arm? Math.cos(Math.toRadians(position - horizontalPos)): 0.0;
+        }   //getGravity
 
         /**
          * This method sets whether the motor's power is a command to its own controller (e.g. a CR servo, whose
@@ -300,7 +389,9 @@ public class CmdMechanismCharacterization extends TrcCommand
 
     private enum State
     {
-        START,          //Move a position mechanism to the lower end, else rest before the first run.
+        START,          //Find the hold voltage (gravity), move to the lower end (travel range), else rest.
+        FIND_HOLD_UP,   //Ramp the voltage up until the mechanism starts rising.
+        FIND_HOLD_DOWN, //Ramp the voltage down until it starts falling, work out the hold estimate, go to the start.
         MOVE_TO_START,  //Move slowly to the lower end of the travel, then rest.
         REST,           //Wait until the mechanism has stopped, then go on to nextState.
         START_RUN,      //Start a run.
@@ -326,6 +417,13 @@ public class CmdMechanismCharacterization extends TrcCommand
     private double plateauTime = 0.0;
     private double plateauSpeed = 0.0;
     private Double restingVoltage = null;
+    // Gravity: estimated kG of the hold voltage (in volts), the hold search, and the position a rest holds.
+    private double holdKg = 0.0;
+    private double holdStartPos = 0.0;
+    private double holdUpVoltage = 0.0;
+    private double holdUpGravity = 0.0;
+    private double holdMaxPos = 0.0;
+    private double restTarget = 0.0;
     // Sums for a straight line fit of u = kS + kV*speed over the quasistatic runs, to size the position step.
     private int quasiCount = 0;
     private double quasiSumV = 0.0;
@@ -428,6 +526,7 @@ public class CmdMechanismCharacterization extends TrcCommand
         batteryVoltage = voltage;
         batteryReadTime = TrcTimer.getCurrentTime();
         restingVoltage = null;
+        holdKg = 0.0;
         fit = null;
         velocityKp = null;
         positionGains = null;
@@ -490,14 +589,85 @@ public class CmdMechanismCharacterization extends TrcCommand
             switch (state)
             {
                 case START:
-                    if (params.mechanismType == MechanismType.Position && position > params.lowerPos + getStopMargin())
+                    if (params.hasGravity())
                     {
+                        // Find the hold voltage first, starting where the mechanism is (usually resting low).
+                        holdStartPos = position;
                         stateStartTime = currTime;
-                        sm.setState(State.MOVE_TO_START);
+                        sm.setState(State.FIND_HOLD_UP);
                     }
                     else
                     {
-                        rest(currTime, State.START_RUN);
+                        goToStart(currTime, position);
+                    }
+                    break;
+
+                case FIND_HOLD_UP:
+                    // Ramp up until the mechanism has risen MOTION_RATIO of the travel: u_up = kG*g + kS there. A
+                    // mechanism resting below its travel range (e.g. an arm hanging down, with almost no gravity
+                    // load) keeps rising to the lower end first, so the load is measured where it matters.
+                    double upVoltage = RAMP_RATE*(currTime - stateStartTime);
+                    if (position - holdStartPos >= getMotionDistance() && position >= params.lowerPos)
+                    {
+                        holdUpVoltage = upVoltage;
+                        holdUpGravity = params.getGravity(position);
+                        holdMaxPos = position;
+                        stateStartTime = currTime;
+                        tracer.traceInfo(
+                            instanceName, "Hold search: rising at %.2f V (pos=%.2f, g=%.3f).",
+                            upVoltage, position, holdUpGravity);
+                        sm.setState(State.FIND_HOLD_DOWN);
+                    }
+                    else if (toPower(upVoltage) >= params.maxPower || position >= params.upperPos - getStopMargin() ||
+                             currTime - stateStartTime >= params.runTimeout)
+                    {
+                        tracer.traceWarn(
+                            instanceName, "Hold search: no rise up to %.2f V (pos=%.2f): no hold voltage, the " +
+                            "rests rely on the position correction only.", upVoltage, position);
+                        goToStart(currTime, position);
+                    }
+                    else
+                    {
+                        motor.setPower(toSignedPower(upVoltage));
+                    }
+                    break;
+
+                case FIND_HOLD_DOWN:
+                    // Ramp down from u_up until the mechanism has fallen MOTION_RATIO of the travel from the highest
+                    // point it reached: u_down = kG*g - kS there. Adding the two cancels kS.
+                    double downVoltage = holdUpVoltage - RAMP_RATE*(currTime - stateStartTime);
+                    holdMaxPos = Math.max(holdMaxPos, position);
+                    if (holdMaxPos - position >= getMotionDistance())
+                    {
+                        double gravitySum = holdUpGravity + params.getGravity(position);
+                        if (gravitySum >= MIN_HOLD_GRAVITY)
+                        {
+                            holdKg = (holdUpVoltage + downVoltage)/gravitySum;
+                            tracer.traceInfo(
+                                instanceName, "Hold search: falling at %.2f V (pos=%.2f): estimated kG=%.2f V.",
+                                downVoltage, position, holdKg);
+                        }
+                        else
+                        {
+                            tracer.traceWarn(
+                                instanceName, "Hold search: too little gravity load where it was measured " +
+                                "(g_up + g_down=%.3f): no hold voltage.", gravitySum);
+                        }
+                        goToStart(currTime, position);
+                    }
+                    else if (position >= params.upperPos - getStopMargin() ||
+                             currTime - stateStartTime >= params.runTimeout)
+                    {
+                        // No fall seen: kS can't be separated, so u_up/g is the estimate (too high by kS/g).
+                        holdKg = holdUpGravity >= MIN_HOLD_GRAVITY/2.0? holdUpVoltage/holdUpGravity: 0.0;
+                        tracer.traceWarn(
+                            instanceName, "Hold search: no fall before the upper end or the timeout (pos=%.2f): " +
+                            "estimated kG=%.2f V from the rise only.", position, holdKg);
+                        goToStart(currTime, position);
+                    }
+                    else
+                    {
+                        motor.setPower(toSignedPower(downVoltage));
                     }
                     break;
 
@@ -505,21 +675,26 @@ public class CmdMechanismCharacterization extends TrcCommand
                     // Move slowly down to the lower end of the travel (or until the run timeout), then rest.
                     if (position <= params.lowerPos + getStopMargin() || currTime - stateStartTime >= params.runTimeout)
                     {
-                        motor.setPower(0.0);
+                        motor.setPower(toSignedPower(getHoldVoltage(position)));
                         tracer.traceInfo(
                             instanceName, "Moved to start: pos=%.2f in %.1f s.", position, currTime - stateStartTime);
-                        rest(currTime, State.START_RUN);
+                        rest(currTime, position, State.START_RUN);
                     }
                     else
                     {
-                        motor.setPower(-toPower(MOVE_TO_START_VOLTAGE));
+                        motor.setPower(toSignedPower(getHoldVoltage(position) - MOVE_TO_START_VOLTAGE));
                     }
                     break;
 
                 case REST:
                     // Rest at least REST_TIME and until the mechanism has stopped (at most STILL_TIMEOUT). Before the
-                    // first run there is no top speed yet: REST_TIME only.
+                    // first run there is no top speed yet: REST_TIME only. With gravity, hold the mechanism where the
+                    // rest started.
                     double restTime = currTime - stateStartTime;
+                    if (params.hasGravity())
+                    {
+                        motor.setPower(toSignedPower(getRestVoltage(position)));
+                    }
                     if (restTime >= REST_TIME &&
                         (topSpeed == 0.0 || Math.abs(velocity) <= STILL_VELOCITY_RATIO*topSpeed ||
                          restTime >= STILL_TIMEOUT))
@@ -539,7 +714,7 @@ public class CmdMechanismCharacterization extends TrcCommand
                         restingVoltage = batteryVoltage;
                     }
 
-                    if (runs[runIndex].dynamic && params.mechanismType == MechanismType.Position)
+                    if (runs[runIndex].dynamic && params.hasTravelRange())
                     {
                         stepVoltage = computePositionStepVoltage();
                     }
@@ -558,14 +733,17 @@ public class CmdMechanismCharacterization extends TrcCommand
                     double speed = Math.abs(velocity);
                     boolean done;
 
-                    motor.setPower(toPower(voltage)*run.direction);
+                    // With gravity, the run voltage comes on top of the hold voltage.
+                    double holdVoltage = getHoldVoltage(position);
+                    motor.setPower(toSignedPower(holdVoltage + voltage*run.direction));
                     topSpeed = Math.max(topSpeed, speed);
                     if (!run.dynamic && speed > 0.0)
                     {
-                        addQuasistaticSample(speed, Math.abs(motor.getPower())*getUScale());
+                        // The voltage beyond the hold voltage is what moves the mechanism.
+                        addQuasistaticSample(speed, Math.abs(motor.getPower()*getUScale() - toU(holdVoltage)));
                     }
 
-                    if (params.mechanismType == MechanismType.Position)
+                    if (params.hasTravelRange())
                     {
                         // Stop early enough to stop inside the travel range.
                         double travelLeft =
@@ -590,7 +768,8 @@ public class CmdMechanismCharacterization extends TrcCommand
 
                     if (done || runTime >= params.runTimeout)
                     {
-                        motor.setPower(0.0);
+                        // Stop (with gravity: hold, the rest does that from the next loop).
+                        motor.setPower(toSignedPower(holdVoltage));
                         sampleRun = -1;
                         if (done)
                         {
@@ -603,7 +782,7 @@ public class CmdMechanismCharacterization extends TrcCommand
                                 instanceName, "%s timed out after %.1f s (pos=%.2f, speed=%.2f).",
                                 run, runTime, position, speed);
                         }
-                        rest(currTime, ++runIndex < runs.length? State.START_RUN: State.FIT);
+                        rest(currTime, position, ++runIndex < runs.length? State.START_RUN: State.FIT);
                     }
                     break;
 
@@ -628,17 +807,66 @@ public class CmdMechanismCharacterization extends TrcCommand
     }   //runCmdTask
 
     /**
-     * This method starts a rest: the mechanism stops and the state machine waits in REST before going on.
+     * This method moves a mechanism with a travel range to the lower end if it isn't there yet, else starts the rest
+     * before the first run.
      *
      * @param currTime specifies the current time in seconds.
+     * @param position specifies the current position.
+     */
+    private void goToStart(double currTime, double position)
+    {
+        if (params.hasTravelRange() && position > params.lowerPos + getStopMargin())
+        {
+            stateStartTime = currTime;
+            sm.setState(State.MOVE_TO_START);
+        }
+        else
+        {
+            rest(currTime, position, State.START_RUN);
+        }
+    }   //goToStart
+
+    /**
+     * This method starts a rest: the mechanism stops (with gravity: holds where it is) and the state machine waits in
+     * REST before going on.
+     *
+     * @param currTime specifies the current time in seconds.
+     * @param position specifies the current position, where a mechanism with gravity is held during the rest.
      * @param next specifies the state after the rest.
      */
-    private void rest(double currTime, State next)
+    private void rest(double currTime, double position, State next)
     {
         stateStartTime = currTime;
+        restTarget = position;
         nextState = next;
         sm.setState(State.REST);
     }   //rest
+
+    /**
+     * This method returns the voltage that holds a mechanism with gravity up at a position: the estimated kG times g.
+     *
+     * @param position specifies the position.
+     * @return hold voltage in volts, 0 without gravity.
+     */
+    private double getHoldVoltage(double position)
+    {
+        return holdKg*params.getGravity(position);
+    }   //getHoldVoltage
+
+    /**
+     * This method returns the voltage of a rest of a mechanism with gravity: the hold voltage plus a gentle
+     * proportional correction toward the position where the rest started (HOLD_CORRECTION_VOLTAGE at an error of
+     * HOLD_CORRECTION_RATIO of the travel), which also covers an inexact hold estimate.
+     *
+     * @param position specifies the current position.
+     * @return rest voltage in volts.
+     */
+    private double getRestVoltage(double position)
+    {
+        double correctionGain = HOLD_CORRECTION_VOLTAGE/(HOLD_CORRECTION_RATIO*(params.upperPos - params.lowerPos));
+
+        return getHoldVoltage(position) + correctionGain*(restTarget - position);
+    }   //getRestVoltage
 
     /**
      * This method returns the scale from motor power to the model's u: the battery voltage, or 1.0 with the power
@@ -665,6 +893,18 @@ public class CmdMechanismCharacterization extends TrcCommand
     }   //toPower
 
     /**
+     * This method converts a signed voltage to motor power, as toPower but keeping the sign (e.g. for the hold
+     * voltage plus a run voltage).
+     *
+     * @param voltage specifies the voltage in volts.
+     * @return motor power (range -Params.maxPower to Params.maxPower).
+     */
+    private double toSignedPower(double voltage)
+    {
+        return Math.signum(voltage)*toPower(Math.abs(voltage));
+    }   //toSignedPower
+
+    /**
      * This method converts a voltage to the model's u units: volts, or power relative to the nominal battery voltage
      * with the power model.
      *
@@ -675,6 +915,17 @@ public class CmdMechanismCharacterization extends TrcCommand
     {
         return params.powerModel? voltage/TrcPidController.DEF_NOMINAL_VOLTAGE: voltage;
     }   //toU
+
+    /**
+     * This method returns how far a mechanism with gravity must move for the hold search to see it start to rise or
+     * fall: MOTION_RATIO of the travel range.
+     *
+     * @return motion distance in scaled units.
+     */
+    private double getMotionDistance()
+    {
+        return MOTION_RATIO*(params.upperPos - params.lowerPos);
+    }   //getMotionDistance
 
     /**
      * This method returns the stop margin of a position mechanism: STOP_MARGIN_RATIO of the travel range.
@@ -748,9 +999,12 @@ public class CmdMechanismCharacterization extends TrcCommand
      */
     private void fitAndReport()
     {
-        FitAccumulator fwdAccum = new FitAccumulator();
-        FitAccumulator revAccum = new FitAccumulator();
-        FitAccumulator allAccum = new FitAccumulator();
+        // With gravity, only the combined fit: in one direction sign(v) is constant like an elevator's g, so kS and
+        // kG can't be told apart.
+        boolean withGravity = params.hasGravity();
+        FitAccumulator fwdAccum = withGravity? null: new FitAccumulator();
+        FitAccumulator revAccum = withGravity? null: new FitAccumulator();
+        FitAccumulator allAccum = new FitAccumulator(withGravity);
         double maxSpeed = 0.0;
 
         // Pass 1: top speed over the runs, for the low velocity threshold.
@@ -782,12 +1036,20 @@ public class CmdMechanismCharacterization extends TrcCommand
                     (logger.getTimestamp(hi) - logger.getTimestamp(lo));
                 double u = params.powerModel? power: power*logger.getField(i, FIELD_BATTERY);
 
-                (run.direction > 0.0? fwdAccum: revAccum).add(velocity, acceleration, u);
-                allAccum.add(velocity, acceleration, u);
+                if (withGravity)
+                {
+                    allAccum.add(
+                        velocity, acceleration, params.getGravity(logger.getField(i, FIELD_POS)), u);
+                }
+                else
+                {
+                    (run.direction > 0.0? fwdAccum: revAccum).add(velocity, acceleration, u);
+                    allAccum.add(velocity, acceleration, u);
+                }
             });
 
-        Fit fwdFit = fwdAccum.fit();
-        Fit revFit = revAccum.fit();
+        Fit fwdFit = withGravity? null: fwdAccum.fit();
+        Fit revFit = withGravity? null: revAccum.fit();
         double effort = toU(params.maxControlEffort);
         fit = allAccum.fit();
         if (params.mechanismType == MechanismType.Velocity)
@@ -834,8 +1096,17 @@ public class CmdMechanismCharacterization extends TrcCommand
         tracer.traceInfo(
             instanceName, "Battery resting=%s V, top speed=%.2f, u in %s.",
             restingVoltage != null? String.format(Locale.US, "%.2f", restingVoltage): "n/a", maxSpeed, unit);
-        tracer.traceInfo(instanceName, "Forward: %s", fwdFit);
-        tracer.traceInfo(instanceName, "Backward: %s", revFit);
+        if (params.hasGravity())
+        {
+            tracer.traceInfo(
+                instanceName, "Gravity: hold estimate kG=%.3f %s; forward and backward fits skipped (kS and kG can't " +
+                "be told apart in one direction).", toU(holdKg), unit);
+        }
+        else
+        {
+            tracer.traceInfo(instanceName, "Forward: %s", fwdFit);
+            tracer.traceInfo(instanceName, "Backward: %s", revFit);
+        }
         if (fwdFit != null && revFit != null && (differs(fwdFit.kS, revFit.kS) || differs(fwdFit.kV, revFit.kV)))
         {
             tracer.traceWarn(
@@ -866,6 +1137,13 @@ public class CmdMechanismCharacterization extends TrcCommand
                 instanceName, "Position gains (%s per unit): %s (LQR: maxPosError=%.2f, maxVelError=%.2f, " +
                 "maxControlEffort=%.2f %s).",
                 unit, positionGains, getMaxPosError(), maxSpeed, toU(params.maxControlEffort), unit);
+        }
+        if (params.hasGravity() && fit != null)
+        {
+            tracer.traceInfo(
+                instanceName, "Gravity compensation: kG=%.3f %s times %s.",
+                fit.kG, unit, params.mechanismType == MechanismType.Arm?
+                    String.format(Locale.US, "cos(pos - %.2f)", params.horizontalPos): "1");
         }
         tracer.traceInfo(
             instanceName, "Use with PidParams.setVoltageGainEnabled(%s).", params.powerModel? "false": "true");
@@ -924,7 +1202,9 @@ public class CmdMechanismCharacterization extends TrcCommand
             runIndex < runs.length? (runIndex + 1) + "/" + runs.length + " " + runs[runIndex]: "", batteryVoltage);
         dashboard.displayPrintf(
             lineNum++, "Fit: %s", fit != null?
-                String.format(Locale.US, "kS=%.4f kV=%.5f kA=%.5f R2=%.3f", fit.kS, fit.kV, fit.kA, fit.rSquared):
+                String.format(
+                    Locale.US, "kS=%.4f kV=%.5f kA=%.5f kG=%.4f R2=%.3f", fit.kS, fit.kV, fit.kA, fit.kG,
+                    fit.rSquared):
                 "n/a");
         dashboard.displayPrintf(
             lineNum++, "Gains: %s",

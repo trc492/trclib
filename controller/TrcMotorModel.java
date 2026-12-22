@@ -32,13 +32,15 @@ import trclib.robotcore.TrcBufferLogger;
  * <p>
  * The model: to move a mechanism at velocity v while accelerating at a, the motor needs u = kS*sign(v) + kV*v + kA*a.
  * kS is what it takes to overcome friction and start moving, kV the extra per unit of speed, kA the extra per unit of
- * acceleration. u is in volts for a motor whose power is a voltage (power times battery voltage), or in power for a
- * motor whose power is a command to its own controller (e.g. a CR servo). Velocity and acceleration are in the
- * mechanism's units (e.g. inches, degrees or revolutions per second).
+ * acceleration. A mechanism that lifts a load against gravity needs kG*g more: g = 1 for an elevator (constant load),
+ * or g = cos(angle from horizontal) for an arm (the load's torque is largest with the arm horizontal). u is in volts
+ * for a motor whose power is a voltage (power times battery voltage), or in power for a motor whose power is a
+ * command to its own controller (e.g. a CR servo). Velocity and acceleration are in the mechanism's units (e.g.
+ * inches, degrees or revolutions per second).
  * </p>
  * <p>
- * Fitting the model means finding the kS, kV and kA whose u matches the recorded u as closely as possible over all
- * the samples, by least squares (the sum of the squared differences is the smallest). From the model, LQR (linear
+ * Fitting the model means finding the kS, kV, kA (and kG) whose u matches the recorded u as closely as possible over
+ * all the samples, by least squares (the sum of the squared differences is the smallest). From the model, LQR (linear
  * quadratic regulator) computes the feedback gains that best balance correcting an error quickly against the effort
  * spent on the correction.
  * </p>
@@ -57,6 +59,7 @@ public class TrcMotorModel
         public final double kS;
         public final double kV;
         public final double kA;
+        public final double kG;
         public final double rSquared;
         public final double rmse;
         public final int numSamples;
@@ -67,15 +70,17 @@ public class TrcMotorModel
          * @param kS specifies the static gain in volts (or power).
          * @param kV specifies the velocity gain in volts (or power) per unit per second.
          * @param kA specifies the acceleration gain in volts (or power) per unit per second squared.
+         * @param kG specifies the gravity gain in volts (or power), 0 for a model without gravity.
          * @param rSquared specifies the coefficient of determination of the fit (1.0 = perfect).
          * @param rmse specifies the root-mean-square error of the fit in volts (or power).
          * @param numSamples specifies the number of samples in the fit.
          */
-        public Fit(double kS, double kV, double kA, double rSquared, double rmse, int numSamples)
+        public Fit(double kS, double kV, double kA, double kG, double rSquared, double rmse, int numSamples)
         {
             this.kS = kS;
             this.kV = kV;
             this.kA = kA;
+            this.kG = kG;
             this.rSquared = rSquared;
             this.rmse = rmse;
             this.numSamples = numSamples;
@@ -90,8 +95,8 @@ public class TrcMotorModel
         public String toString()
         {
             return String.format(
-                Locale.US, "kS=%.3f, kV=%.4f, kA=%.4f, R2=%.3f, RMSE=%.3f, n=%d",
-                kS, kV, kA, rSquared, rmse, numSamples);
+                Locale.US, "kS=%.3f, kV=%.4f, kA=%.4f, kG=%.3f, R2=%.3f, RMSE=%.3f, n=%d",
+                kS, kV, kA, kG, rSquared, rmse, numSamples);
         }   //toString
 
     }   //class Fit
@@ -130,36 +135,102 @@ public class TrcMotorModel
     }   //class PositionGains
 
     /**
-     * This class does the least squares fit of u = kS*sign(v) + kV*v + kA*a: it finds the kS, kV and kA that make the
-     * sum of the squared differences between the model's u and the recorded u the smallest. That best set is the
-     * solution of three linear equations in kS, kV and kA (the normal equations), whose coefficients are sums over
-     * the samples. So each sample is added to the sums as it comes (add), and the equations are solved at the end
-     * (fit), without storing the samples.
+     * This class does the least squares fit of u = kS*sign(v) + kV*v + kA*a (+ kG*g with gravity): it finds the gains
+     * that make the sum of the squared differences between the model's u and the recorded u the smallest. That best
+     * set is the solution of linear equations in the gains (the normal equations, one per gain), whose coefficients
+     * are sums over the samples. So each sample is added to the sums as it comes (add), and the equations are solved
+     * at the end (fit), without storing the samples.
      */
     public static class FitAccumulator
     {
-        private final double[][] xtx = new double[3][3];
-        private final double[] xty = new double[3];
-        private final double[] row = new double[3];
+        // Columns of a sample row: sign(v), v, a, and g with gravity.
+        private final int numCols;
+        private final double[][] xtx;
+        private final double[] xty;
+        private final double[] row;
         private double sumY = 0.0;
         private double sumYY = 0.0;
         private int n = 0;
 
         /**
-         * This method adds a sample.
+         * Constructor: Creates an instance of the object.
+         *
+         * @param withGravity specifies true to fit kG too (samples added with add(velocity, acceleration, gravity,
+         *        u)), false otherwise (samples added with add(velocity, acceleration, u)).
+         */
+        public FitAccumulator(boolean withGravity)
+        {
+            numCols = withGravity? 4: 3;
+            xtx = new double[numCols][numCols];
+            xty = new double[numCols];
+            row = new double[numCols];
+        }   //FitAccumulator
+
+        /**
+         * Constructor: Creates an instance of the object, for a model without gravity.
+         */
+        public FitAccumulator()
+        {
+            this(false);
+        }   //FitAccumulator
+
+        /**
+         * This method adds a sample to a fit without gravity.
          *
          * @param velocity specifies the velocity.
          * @param acceleration specifies the acceleration.
          * @param u specifies the applied voltage (or power).
+         * @throws IllegalStateException if the fit is with gravity.
          */
         public void add(double velocity, double acceleration, double u)
+        {
+            if (numCols != 3)
+            {
+                throw new IllegalStateException("A fit with gravity needs the gravity of each sample.");
+            }
+            addRow(velocity, acceleration, 0.0, u);
+        }   //add
+
+        /**
+         * This method adds a sample to a fit with gravity.
+         *
+         * @param velocity specifies the velocity.
+         * @param acceleration specifies the acceleration.
+         * @param gravity specifies the gravity factor g at the sample's position (1 for an elevator,
+         *        cos(angle from horizontal) for an arm).
+         * @param u specifies the applied voltage (or power).
+         * @throws IllegalStateException if the fit is without gravity.
+         */
+        public void add(double velocity, double acceleration, double gravity, double u)
+        {
+            if (numCols != 4)
+            {
+                throw new IllegalStateException("A fit without gravity takes no gravity.");
+            }
+            addRow(velocity, acceleration, gravity, u);
+        }   //add
+
+        /**
+         * This method adds a sample row to the sums of the normal equations.
+         *
+         * @param velocity specifies the velocity.
+         * @param acceleration specifies the acceleration.
+         * @param gravity specifies the gravity factor (not used without gravity).
+         * @param u specifies the applied voltage (or power).
+         */
+        private void addRow(double velocity, double acceleration, double gravity, double u)
         {
             row[0] = Math.signum(velocity);
             row[1] = velocity;
             row[2] = acceleration;
-            for (int i = 0; i < 3; i++)
+            if (numCols == 4)
             {
-                for (int j = 0; j < 3; j++)
+                row[3] = gravity;
+            }
+
+            for (int i = 0; i < numCols; i++)
+            {
+                for (int j = 0; j < numCols; j++)
                 {
                     xtx[i][j] += row[i]*row[j];
                 }
@@ -168,12 +239,13 @@ public class TrcMotorModel
             sumY += u;
             sumYY += u*u;
             n++;
-        }   //add
+        }   //addRow
 
         /**
          * This method solves the normal equations.
          *
-         * @return the fit, null if there are too few samples or the equations are singular (e.g. no acceleration).
+         * @return the fit, null if there are too few samples or the equations are singular (e.g. no acceleration, or
+         *         for gravity, samples in one direction only).
          */
         public Fit fit()
         {
@@ -182,29 +254,17 @@ public class TrcMotorModel
                 return null;
             }
 
-            double det = determinant(xtx[0], xtx[1], xtx[2]);
-            if (Math.abs(det) < 1.0e-12)
+            double[] beta = solve(xtx, xty);
+            if (beta == null)
             {
                 return null;
             }
-            // Cramer's rule: replace column k with X'y.
-            double[] beta = new double[3];
-            for (int k = 0; k < 3; k++)
-            {
-                double[][] m = new double[3][];
-                for (int i = 0; i < 3; i++)
-                {
-                    m[i] = xtx[i].clone();
-                    m[i][k] = xty[i];
-                }
-                beta[k] = determinant(m[0], m[1], m[2])/det;
-            }
             // SSres = y'y - 2*beta'X'y + beta'X'X*beta.
             double ssRes = sumYY;
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < numCols; i++)
             {
                 ssRes -= 2.0*beta[i]*xty[i];
-                for (int j = 0; j < 3; j++)
+                for (int j = 0; j < numCols; j++)
                 {
                     ssRes += beta[i]*xtx[i][j]*beta[j];
                 }
@@ -212,23 +272,86 @@ public class TrcMotorModel
             ssRes = Math.max(ssRes, 0.0);
             double ssTot = sumYY - sumY*sumY/n;
 
-            return new Fit(beta[0], beta[1], beta[2], ssTot > 0.0? 1.0 - ssRes/ssTot: 0.0, Math.sqrt(ssRes/n), n);
+            return new Fit(
+                beta[0], beta[1], beta[2], numCols == 4? beta[3]: 0.0, ssTot > 0.0? 1.0 - ssRes/ssTot: 0.0,
+                Math.sqrt(ssRes/n), n);
         }   //fit
 
         /**
-         * This method calculates the determinant of a 3x3 matrix.
+         * This method solves the linear equations m*x = b by Gaussian elimination with partial pivoting: for each
+         * column, the row with the largest value in that column is swapped up (so the division is by the largest
+         * number, which keeps rounding errors small), then the column is eliminated from the rows below. The
+         * resulting triangle is solved from the bottom up. The arguments are not changed.
          *
-         * @param r0 specifies row 0.
-         * @param r1 specifies row 1.
-         * @param r2 specifies row 2.
-         * @return determinant.
+         * @param m specifies the square matrix.
+         * @param b specifies the right hand side.
+         * @return solution x, null if the matrix is singular.
          */
-        private static double determinant(double[] r0, double[] r1, double[] r2)
+        private static double[] solve(double[][] m, double[] b)
         {
-            return r0[0]*(r1[1]*r2[2] - r1[2]*r2[1]) -
-                   r0[1]*(r1[0]*r2[2] - r1[2]*r2[0]) +
-                   r0[2]*(r1[0]*r2[1] - r1[1]*r2[0]);
-        }   //determinant
+            int size = b.length;
+            double[][] a = new double[size][];
+            double[] y = b.clone();
+            double scale = 0.0;
+
+            for (int i = 0; i < size; i++)
+            {
+                a[i] = m[i].clone();
+                for (int j = 0; j < size; j++)
+                {
+                    scale = Math.max(scale, Math.abs(a[i][j]));
+                }
+            }
+            // A pivot this much smaller than the largest coefficient means the columns are (nearly) dependent.
+            double minPivot = 1.0e-12*scale;
+
+            for (int col = 0; col < size; col++)
+            {
+                int pivotRow = col;
+                for (int r = col + 1; r < size; r++)
+                {
+                    if (Math.abs(a[r][col]) > Math.abs(a[pivotRow][col]))
+                    {
+                        pivotRow = r;
+                    }
+                }
+
+                if (Math.abs(a[pivotRow][col]) <= minPivot)
+                {
+                    return null;
+                }
+
+                double[] tmpRow = a[col];
+                a[col] = a[pivotRow];
+                a[pivotRow] = tmpRow;
+                double tmp = y[col];
+                y[col] = y[pivotRow];
+                y[pivotRow] = tmp;
+
+                for (int r = col + 1; r < size; r++)
+                {
+                    double factor = a[r][col]/a[col][col];
+                    for (int c = col; c < size; c++)
+                    {
+                        a[r][c] -= factor*a[col][c];
+                    }
+                    y[r] -= factor*y[col];
+                }
+            }
+
+            double[] x = new double[size];
+            for (int r = size - 1; r >= 0; r--)
+            {
+                double sum = y[r];
+                for (int c = r + 1; c < size; c++)
+                {
+                    sum -= a[r][c]*x[c];
+                }
+                x[r] = sum/a[r][r];
+            }
+
+            return x;
+        }   //solve
 
     }   //class FitAccumulator
 
