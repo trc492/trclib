@@ -27,6 +27,7 @@ import java.util.function.DoubleSupplier;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcRobot;
 import trclib.robotcore.TrcTaskMgr;
+import trclib.timer.TrcTimer;
 
 /**
  * This class is typically used to monitor a sensor value that wraps around and convert it to a continuous value.
@@ -36,6 +37,20 @@ import trclib.robotcore.TrcTaskMgr;
  * direction the value is crossing over. It provides a getContinuousValue method to return a continuous value
  * incorporating the crossover count as part of the value. For example, instead of returning a value between 0.0 and
  * 1.0, it will return a value such as 3.56 where 3 is the number of crossovers.
+ * <p>
+ * Glitch guard (optional, setMaxSpeed): a sensor glitch, e.g. an analog encoder reading 0 V for a moment when it
+ * loses power, can look like a crossover and corrupt the crossover count. With a maximum speed set, a jump counts as
+ * a crossover only if the value could have moved there by crossing the wrap point in the time since the previous
+ * sample (the distance across the wrap point is within maximum speed times elapsed time). Any other jump of more than
+ * half the range is a glitch: it is not counted. Using the elapsed time keeps legitimate crossovers when the task is
+ * delayed (e.g. by the garbage collector): the longer the delay, the farther the value may have moved. A glitch is
+ * still caught because the task keeps sampling during the glitch, so the samples around it are close in time. Once
+ * the delay is long enough for the value to move half the range, the guard can't tell and counts the jump as a
+ * crossover, as without the guard. The reading is still taken as the new previous reading, so a glitch that returns
+ * to where it started, or one that decays through several samples, leaves the count unchanged. The reading itself is
+ * not filtered: during the glitch, getContinuousValue returns the glitched value. If the mechanism moved while the
+ * sensor was glitching, the count may still be off: syncContinuousValue sets it again at a known position.
+ * </p>
  */
 public class TrcWrapValueConverter
 {
@@ -46,6 +61,10 @@ public class TrcWrapValueConverter
     private final TrcTaskMgr.TaskObject converterTaskObj;
 
     private boolean enabled = false;
+    // Glitch guard: the fastest the value can move in value units per second, null if the guard is off.
+    private Double maxSpeed = null;
+    // Time of prevReading in seconds (TrcTimer.getCurrentTime).
+    private double prevTime = 0.0;
     private double prevReading = 0.0;
     private int numRotations = 0;
 
@@ -117,30 +136,67 @@ public class TrcWrapValueConverter
     public synchronized void resetConverter()
     {
         prevReading = valueSupplier.getAsDouble();
+        prevTime = TrcTimer.getCurrentTime();
         numRotations = 0;
         tracer.traceDebug(instanceName, "resetConverter(numRot=%d, prevReading=%f)", numRotations, prevReading);
     }   //resetConverter
+
+    /**
+     * This method enables the glitch guard (see the class description) by setting the fastest the value can move.
+     * Set it above the mechanism's top speed with margin (e.g. twice it), or a real crossover may be taken as a
+     * glitch. A lower value catches more glitches: those starting farther than maxSpeed times the sample interval
+     * from the wrap point.
+     *
+     * @param maxSpeed specifies the maximum speed in value units per second, null to disable the glitch guard.
+     * @throws IllegalArgumentException if maxSpeed is not greater than 0.
+     */
+    public synchronized void setMaxSpeed(Double maxSpeed)
+    {
+        if (maxSpeed != null && maxSpeed <= 0.0)
+        {
+            throw new IllegalArgumentException(instanceName + ": maxSpeed must be greater than 0.");
+        }
+        this.maxSpeed = maxSpeed;
+    }   //setMaxSpeed
+
+    /**
+     * This method sets the crossover count so that the continuous value is the one closest to the given expected
+     * value, e.g. at a known position of the mechanism. It corrects a count that a glitch or a move while the sensor
+     * was off made wrong.
+     *
+     * @param expectedValue specifies the expected continuous value at the current position (within half the range
+     *        of the true value).
+     */
+    public synchronized void syncContinuousValue(double expectedValue)
+    {
+        prevReading = valueSupplier.getAsDouble();
+        prevTime = TrcTimer.getCurrentTime();
+        numRotations = (int) Math.round((expectedValue - prevReading)/range);
+        tracer.traceInfo(
+            instanceName, "syncContinuousValue(expected=%f): numRot=%d, reading=%f, value=%f",
+            expectedValue, numRotations, prevReading, getContinuousValue(prevReading, numRotations));
+    }   //syncContinuousValue
 
     /**
      * This method returns the cumulated number of rotations.
      *
      * @return number of rotations.
      */
-    public int getRotations()
+    public synchronized int getRotations()
     {
         return numRotations;
     }   //getRotations
 
     /**
-     * This method returns a continuous value from the sensor reading.
+     * This method returns a continuous value from the sensor reading and a crossover count.
      *
      * @param reading specifies the sensor reading.
+     * @param rotations specifies the crossover count.
      * @return calculated continuous value.
      */
-    private double getContinuousValue(double reading)
+    private double getContinuousValue(double reading, int rotations)
     {
-        tracer.traceDebug(instanceName, "numRev=%d, range=%f, reading=%f", numRotations, range, reading);
-        return reading + range*numRotations;
+        return reading + range*rotations;
     }   //getContinuousValue
 
     /**
@@ -150,8 +206,47 @@ public class TrcWrapValueConverter
      */
     public synchronized double getContinuousValue()
     {
-        return getContinuousValue(valueSupplier.getAsDouble());
+        double reading = valueSupplier.getAsDouble();
+        // The converter task may not have seen a crossover that happened since its last sample: count it here too
+        // (without saving it, the task does that), so the value doesn't jump by a whole range until the task runs.
+        int rotations = numRotations + getCrossover(prevReading, reading, TrcTimer.getCurrentTime() - prevTime);
+
+        tracer.traceDebug(
+            instanceName, "numRot=%d, rotations=%d, range=%f, reading=%f", numRotations, rotations, range, reading);
+        return getContinuousValue(reading, rotations);
     }   //getContinuousValue
+
+    /**
+     * This method checks if the value crossed the wrap point from one reading to the next.
+     *
+     * @param prevReading specifies the previous reading.
+     * @param currReading specifies the current reading.
+     * @param elapsedTime specifies the time between the two readings in seconds.
+     * @return 1 for a crossover forward (from the high end to the low end), -1 for a crossover backward, 0 for no
+     *         crossover, or for a glitch when the glitch guard is on.
+     */
+    private int getCrossover(double prevReading, double currReading, double elapsedTime)
+    {
+        double delta = currReading - prevReading;
+        int crossover = 0;
+
+        // A jump of more than half the range is taken as a crossover: the value moved the short way across the wrap
+        // point (a jump down is a crossover forward).
+        if (Math.abs(delta) > threshold)
+        {
+            // Distance moved across the wrap point, and the most the value could have moved in the elapsed time.
+            double wrapStep = range - Math.abs(delta);
+            double maxStep = maxSpeed != null? maxSpeed*elapsedTime: threshold;
+
+            // Past half the range, the guard can't tell a crossover from a glitch: count it as without the guard.
+            if (maxStep >= threshold || wrapStep <= maxStep)
+            {
+                crossover = delta < 0.0? 1: -1;
+            }
+        }
+
+        return crossover;
+    }   //getCrossover
 
     /**
      * This method is called periodically to check for range crossovers.
@@ -165,38 +260,27 @@ public class TrcWrapValueConverter
         TrcTaskMgr.TaskType taskType, TrcRobot.RunMode runMode, boolean slowPeriodicLoop)
     {
         double currReading = valueSupplier.getAsDouble();
+        double currTime = TrcTimer.getCurrentTime();
+        int crossover = getCrossover(prevReading, currReading, currTime - prevTime);
 
-        if (Math.abs(currReading - prevReading) > threshold)
+        if (crossover != 0)
         {
+            numRotations += crossover;
             tracer.traceDebug(
-                instanceName, "prevReading=%f, currReading=%s, numCrossovers=%d",
+                instanceName, "Crossover: prevReading=%f, currReading=%f, numRot=%d",
                 prevReading, currReading, numRotations);
-            // Detected crossover.
-            if (currReading > prevReading)
-            {
-                // Crossing over backward.
-                numRotations--;
-//                if (Math.abs(getContinuousValue(currReading) - getContinuousValue(prevReading)) > threshold)
-//                {
-//                    // Reading cannot jump more than threshold, it must be a glitch, ignore the crossover.
-//                    numCrossovers++;
-//                }
-            }
-            else
-            {
-                // Crossing over forward.
-                numRotations++;
-//                if (Math.abs(getContinuousValue(currReading) - getContinuousValue(prevReading)) > threshold)
-//                {
-//                    // Reading cannot jump more than threshold, it must be a glitch, ignore the crossover.
-//                    numCrossovers--;
-//                }
-            }
-            tracer.traceDebug(
-                instanceName, "numCrossovers=%d, prevValue=%f, currValue=%f",
-                numRotations, getContinuousValue(prevReading), getContinuousValue(currReading));
         }
+        else if (Math.abs(currReading - prevReading) > threshold)
+        {
+            // A jump of more than half the range that the glitch guard didn't take as a crossover.
+            tracer.traceWarn(
+                instanceName, "Glitch ignored: prevReading=%f, currReading=%f, elapsedTime=%.3f, numRot=%d",
+                prevReading, currReading, currTime - prevTime, numRotations);
+        }
+        // Even after a glitch, take the reading as the previous one: when the sensor recovers, the jump back is not
+        // counted either, so the count is unchanged.
         prevReading = currReading;
+        prevTime = currTime;
     }   //converterTask
 
 }   //class TrcWrapValueConverter
