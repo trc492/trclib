@@ -94,6 +94,10 @@ public class CmdMechanismCharacterization extends TrcCommand
     public static final double DEF_RUN_TIMEOUT          = 12.0;     //in seconds
     public static final double DEF_MAX_CONTROL_EFFORT   = 7.0;      //in volts
     public static final double DEF_CONTROL_PERIOD       = 0.02;     //in seconds
+    // Motion profile limits: the part of the run's maximum effort the profile may use (the rest is left for the
+    // feedback), and the part of it (after friction and gravity) that goes to the velocity.
+    public static final double DEF_PROFILE_HEADROOM     = 0.8;
+    public static final double DEF_PROFILE_VEL_RATIO    = 0.75;
     // Quasistatic voltage ramp, and the voltage at which a velocity mechanism's quasistatic run ends.
     private static final double RAMP_RATE               = 1.0;      //in volts per second
     private static final double QUASISTATIC_MAX_VOLTAGE = 10.0;     //in volts
@@ -168,6 +172,8 @@ public class CmdMechanismCharacterization extends TrcCommand
         public Double maxPosError = null;
         public double maxControlEffort = DEF_MAX_CONTROL_EFFORT;
         public double controlPeriod = DEF_CONTROL_PERIOD;
+        public double profileHeadroom = DEF_PROFILE_HEADROOM;
+        public double profileVelocityRatio = DEF_PROFILE_VEL_RATIO;
 
         /**
          * Constructor: Creates an instance of the object.
@@ -352,6 +358,64 @@ public class CmdMechanismCharacterization extends TrcCommand
             return this;
         }   //setLqrParams
 
+        /**
+         * This method sets the parameters of the motion profile limits (see TrcMotorModel.profileLimits; position
+         * mechanisms only).
+         *
+         * @param headroom specifies the part of the maximum effort (maxPower) the profile may use
+         *        (DEF_PROFILE_HEADROOM).
+         * @param velocityRatio specifies the part of that effort, after friction and gravity, that goes to the
+         *        velocity (DEF_PROFILE_VEL_RATIO).
+         * @return this object for chaining.
+         */
+        public Params setProfileParams(double headroom, double velocityRatio)
+        {
+            this.profileHeadroom = headroom;
+            this.profileVelocityRatio = velocityRatio;
+            return this;
+        }   //setProfileParams
+
+        /**
+         * This method returns the range of the gravity factor g over the travel range (see getGravity).
+         *
+         * @return {smallest g, largest g}: {1, 1} for an elevator, the cos range for an arm, {0, 0} otherwise.
+         */
+        public double[] getGravityRange()
+        {
+            double[] range = {0.0, 0.0};
+
+            if (mechanismType == MechanismType.Elevator)
+            {
+                range[0] = range[1] = 1.0;
+            }
+            else if (mechanismType == MechanismType.Arm)
+            {
+                // cos is largest at horizontal and smallest at the opposite horizontal; elsewhere at the ends.
+                double gLower = getGravity(lowerPos);
+                double gUpper = getGravity(upperPos);
+                range[0] = Math.min(gLower, gUpper);
+                range[1] = Math.max(gLower, gUpper);
+                for (int k = -1; k <= 1; k++)
+                {
+                    if (isInRange(horizontalPos + 360.0*k)) range[1] = 1.0;
+                    if (isInRange(horizontalPos + 180.0 + 360.0*k)) range[0] = -1.0;
+                }
+            }
+
+            return range;
+        }   //getGravityRange
+
+        /**
+         * This method checks if a position is within the travel range.
+         *
+         * @param position specifies the position.
+         * @return true if it is within the travel range, false otherwise.
+         */
+        private boolean isInRange(double position)
+        {
+            return position >= Math.min(lowerPos, upperPos) && position <= Math.max(lowerPos, upperPos);
+        }   //isInRange
+
     }   //class Params
 
     /**
@@ -438,6 +502,7 @@ public class CmdMechanismCharacterization extends TrcCommand
     private Fit fit = null;
     private Double velocityKp = null;
     private PositionGains positionGains = null;
+    private TrcMotorModel.ProfileLimits profileLimits = null;
 
     /**
      * Constructor: Creates an instance of the object. Call setParams before start. Create it once (e.g. at init) and
@@ -530,6 +595,7 @@ public class CmdMechanismCharacterization extends TrcCommand
         fit = null;
         velocityKp = null;
         positionGains = null;
+        profileLimits = null;
         stepVoltage = DEF_STEP_VOLTAGE;
         topSpeed = 0.0;
         quasiCount = 0;
@@ -1060,6 +1126,11 @@ public class CmdMechanismCharacterization extends TrcCommand
         {
             positionGains = TrcMotorModel.positionGains(
                 fit, getMaxPosError(), maxSpeed, effort, params.controlPeriod);
+            // The profile may plan to use headroom of the run's maximum power (in volts: at the nominal voltage).
+            double[] gravityRange = params.getGravityRange();
+            profileLimits = TrcMotorModel.profileLimits(
+                fit, params.profileHeadroom*toU(params.maxPower*TrcPidController.DEF_NOMINAL_VOLTAGE),
+                gravityRange[0], gravityRange[1], params.profileVelocityRatio);
         }
 
         report(fwdFit, revFit, maxSpeed);
@@ -1137,6 +1208,19 @@ public class CmdMechanismCharacterization extends TrcCommand
                 instanceName, "Position gains (%s per unit): %s (LQR: maxPosError=%.2f, maxVelError=%.2f, " +
                 "maxControlEffort=%.2f %s).",
                 unit, positionGains, getMaxPosError(), maxSpeed, toU(params.maxControlEffort), unit);
+        }
+        if (params.hasTravelRange())
+        {
+            tracer.traceInfo(
+                instanceName, "Motion profile limits (headroom=%.2f, velRatio=%.2f): %s",
+                params.profileHeadroom, params.profileVelocityRatio, profileLimits);
+            if (profileLimits != null &&
+                Math.max(profileLimits.maxVelocity, profileLimits.negMaxVelocity) > maxSpeed)
+            {
+                tracer.traceWarn(
+                    instanceName, "Profile max velocity is above the top speed of the runs (%.2f): extrapolated, " +
+                    "check it on the mechanism.", maxSpeed);
+            }
         }
         if (params.hasGravity() && fit != null)
         {
@@ -1255,5 +1339,16 @@ public class CmdMechanismCharacterization extends TrcCommand
     {
         return positionGains;
     }   //getPositionGains
+
+    /**
+     * This method returns the motion profile limits computed from the fit (position mechanism, see
+     * TrcMotorModel.profileLimits and Params.setProfileParams).
+     *
+     * @return profile limits, null if not available.
+     */
+    public TrcMotorModel.ProfileLimits getProfileLimits()
+    {
+        return profileLimits;
+    }   //getProfileLimits
 
 }   //class CmdMechanismCharacterization

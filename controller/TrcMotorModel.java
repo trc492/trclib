@@ -135,6 +135,70 @@ public class TrcMotorModel
     }   //class PositionGains
 
     /**
+     * This class contains the motion profile limits computed by profileLimits, for each direction: the positive
+     * direction (increasing position) and the negative one.
+     */
+    public static class ProfileLimits
+    {
+        public final double maxVelocity;
+        public final double maxAcceleration;
+        public final double maxDeceleration;
+        public final double negMaxVelocity;
+        public final double negMaxAcceleration;
+        public final double negMaxDeceleration;
+
+        /**
+         * Constructor: Creates an instance of the object.
+         *
+         * @param maxVelocity specifies the positive direction maximum velocity in units per second.
+         * @param maxAcceleration specifies the positive direction maximum acceleration in units per second squared.
+         * @param maxDeceleration specifies the positive direction maximum deceleration in units per second squared.
+         * @param negMaxVelocity specifies the negative direction maximum velocity in units per second.
+         * @param negMaxAcceleration specifies the negative direction maximum acceleration in units per second
+         *        squared.
+         * @param negMaxDeceleration specifies the negative direction maximum deceleration in units per second
+         *        squared.
+         */
+        public ProfileLimits(
+            double maxVelocity, double maxAcceleration, double maxDeceleration, double negMaxVelocity,
+            double negMaxAcceleration, double negMaxDeceleration)
+        {
+            this.maxVelocity = maxVelocity;
+            this.maxAcceleration = maxAcceleration;
+            this.maxDeceleration = maxDeceleration;
+            this.negMaxVelocity = negMaxVelocity;
+            this.negMaxAcceleration = negMaxAcceleration;
+            this.negMaxDeceleration = negMaxDeceleration;
+        }   //ProfileLimits
+
+        /**
+         * This method creates a motion profile with these limits.
+         *
+         * @return motion profile.
+         */
+        public TrcTrapezoidProfile createProfile()
+        {
+            return new TrcTrapezoidProfile(maxVelocity, maxAcceleration, maxDeceleration).setNegativeDirectionLimits(
+                negMaxVelocity, negMaxAcceleration, negMaxDeceleration);
+        }   //createProfile
+
+        /**
+         * This method returns the limits in string form.
+         *
+         * @return limits in string form.
+         */
+        @Override
+        public String toString()
+        {
+            return String.format(
+                Locale.US, "positive: vel=%.2f, accel=%.2f, decel=%.2f; negative: vel=%.2f, accel=%.2f, decel=%.2f",
+                maxVelocity, maxAcceleration, maxDeceleration, negMaxVelocity, negMaxAcceleration,
+                negMaxDeceleration);
+        }   //toString
+
+    }   //class ProfileLimits
+
+    /**
      * This class does the least squares fit of u = kS*sign(v) + kV*v + kA*a (+ kG*g with gravity): it finds the gains
      * that make the sum of the squared differences between the model's u and the recorded u the smallest. That best
      * set is the solution of linear equations in the gains (the normal equations, one per gain), whose coefficients
@@ -521,5 +585,51 @@ public class TrcMotorModel
 
         return null;
     }   //positionGains
+
+    /**
+     * This method computes motion profile limits (see TrcTrapezoidProfile) that the mechanism can follow within an
+     * effort budget, from the model u = kS*sign(v) + kV*v + kA*a + kG*g, for each direction. The budget is the effort
+     * the profile may plan to use, less than the motor's maximum so the feedback keeps some to correct errors. The
+     * profile asks for the most while accelerating as it reaches the maximum velocity: velocityRatio of the budget
+     * left after friction and gravity goes to the velocity (kV*maxVelocity), the rest to the acceleration
+     * (kA*maxAcceleration). Decelerating needs the most at low speed, where the velocity term no longer helps brake:
+     * maxDeceleration uses the whole budget plus friction (which helps braking). Gravity: g ranges over
+     * [gravityMin, gravityMax] over the travel (1 and 1 for an elevator, the cos range for an arm, 0 and 0 without
+     * gravity), and each limit uses the worst g for it, e.g. going up an elevator gets a lower velocity than going
+     * down. Positive kG is a load toward the negative direction.
+     *
+     * @param fit specifies the model fit.
+     * @param effortBudget specifies the effort the profile may use, in volts (or power).
+     * @param gravityMin specifies the smallest gravity factor g over the travel.
+     * @param gravityMax specifies the largest gravity factor g over the travel.
+     * @param velocityRatio specifies the part of the effort left after friction and gravity that goes to the velocity
+     *        (e.g. 0.75), the rest goes to the acceleration.
+     * @return profile limits, null if the fit has no usable kV and kA or the budget can't move the mechanism in a
+     *         direction.
+     */
+    public static ProfileLimits profileLimits(
+        Fit fit, double effortBudget, double gravityMin, double gravityMax, double velocityRatio)
+    {
+        if (fit == null || fit.kV <= 0.0 || fit.kA <= 0.0)
+        {
+            return null;
+        }
+
+        // Effort left for motion after friction and the worst gravity, moving up (positive) and down.
+        double posMotion = effortBudget - fit.kS - fit.kG*gravityMax;
+        double negMotion = effortBudget - fit.kS + fit.kG*gravityMin;
+        // Braking at low speed: the motor pushes back with the budget, friction helps, gravity helps or hinders.
+        double posBraking = effortBudget + fit.kS + fit.kG*gravityMin;
+        double negBraking = effortBudget + fit.kS - fit.kG*gravityMax;
+
+        if (posMotion <= 0.0 || negMotion <= 0.0 || posBraking <= 0.0 || negBraking <= 0.0)
+        {
+            return null;
+        }
+
+        return new ProfileLimits(
+            velocityRatio*posMotion/fit.kV, (1.0 - velocityRatio)*posMotion/fit.kA, posBraking/fit.kA,
+            velocityRatio*negMotion/fit.kV, (1.0 - velocityRatio)*negMotion/fit.kA, negBraking/fit.kA);
+    }   //profileLimits
 
 }   //class TrcMotorModel

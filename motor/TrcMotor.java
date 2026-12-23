@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.DoubleSupplier;
 
 import trclib.controller.TrcPidController;
+import trclib.controller.TrcTrapezoidProfile;
 import trclib.dataprocessor.TrcUtil;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
@@ -483,29 +484,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     }   //class FollowerMotor
 
     /**
-     * This class encapsulates the parameters of a motion profile.
-     */
-    private static class MotionProfile
-    {
-        double velocity;
-        double acceleration;
-        double deceleration;
-        @SuppressWarnings("unused")
-        double jerk;
-        @SuppressWarnings("unused")
-        double tolerance;
-
-        MotionProfile(double velocity, double acceleration, double deceleration, double jerk, double tolerance)
-        {
-            this.velocity = velocity;
-            this.acceleration = acceleration;
-            this.deceleration = deceleration;
-            this.jerk = jerk;
-            this.tolerance = tolerance;
-        }   //MotionProfile
-    }   //class MotionProfile
-
-    /**
      * Some actuators are non-linear. The load may vary depending on the position. For example, raising an arm
      * against gravity will have the maximum load when the arm is horizontal and zero load when vertical. This
      * caused problem when applying PID control on this kind of actuator because PID controller is only good at
@@ -605,7 +583,12 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     // Configurations for software simulation of motor controller features.
     private boolean softwarePidEnabled = false;
     private Double batteryNominalVoltage = null;
-    private MotionProfile motionProfile = null;
+    // Software position motion profile (null if none), and the start time of the profiled move it is running (null
+    // when not in software position control with the profile).
+    private TrcTrapezoidProfile motionProfile = null;
+    private Double profileStartTime = null;
+    // True while the motion profile is suspended (kept, but not used by new position targets).
+    private boolean profileSuspended = false;
     private boolean limitSwitchesSwapped = false;
     private boolean lowerLimitSwitchEnabled = false;
     private boolean upperLimitSwitchEnabled = false;
@@ -834,41 +817,92 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     }   //isVoltageCompensationEnabled
 
     /**
-     * This method enables software motion profile support.
+     * This method enables the motor controller's own (native) motion profile. TrcMotor has none: a motor controller
+     * class that has one overrides this. For software PID control, use enableMotionProfile(TrcTrapezoidProfile).
      *
-     * @param useSoftwarePid specifies true to use software PID motion profile, false to use native motor motion
-     *        profile.
-     * @param velocity specifies cruise velocity in the unit of rps.
-     * @param acceleration specifies acceleration in the unit of rot per sec^2.
-     * @param deceleration specifies deceleration in the unit of rot per sec^2.
-     * @param jerk specifies acceleration derivation in the unit of rot per sec^3.
-     * @param tolerance specifies close-loop tolerance in unit of rot.
+     * @param velocity specifies the cruise velocity in the controller's units per second.
+     * @param acceleration specifies the acceleration in the controller's units per second squared.
+     * @param jerk specifies the jerk in the controller's units per second cubed.
+     * @param tolerance specifies the allowed profile error in the controller's units.
+     * @throws UnsupportedOperationException always (no native motion profile).
      */
     @Override
-    public void enableMotionProfile(
-        boolean useSoftwarePid, double velocity, double acceleration, double deceleration, double jerk,
-        double tolerance)
+    public void enableNativeMotionProfile(double velocity, double acceleration, double jerk, double tolerance)
     {
-        if (!useSoftwarePid)
+        throw new UnsupportedOperationException(
+            instanceName + ": no native motion profile, use enableMotionProfile(TrcTrapezoidProfile).");
+    }   //enableNativeMotionProfile
+
+    /**
+     * This method disables the motor controller's own (native) motion profile. TrcMotor has none: nothing to do.
+     */
+    @Override
+    public void disableNativeMotionProfile()
+    {
+    }   //disableNativeMotionProfile
+
+    /**
+     * This method enables software motion profile support: software position PID control then follows the trapezoid
+     * profile to the target, its position set point moving along the profile with velocity and acceleration
+     * FeedForward, instead of aiming at the target directly. The profile can have a deceleration different from its
+     * acceleration and direction-dependent limits (TrcTrapezoidProfile.setNegativeDirectionLimits). The profile
+     * belongs to this motor from then on.
+     *
+     * @param profile specifies the profile, in scaled units.
+     */
+    public void enableMotionProfile(TrcTrapezoidProfile profile)
+    {
+        synchronized (taskParams)
         {
-            throw new UnsupportedOperationException("Motor does not support native Motion Profile.");
+            motionProfile = profile;
+            profileStartTime = null;
         }
-        motionProfile = new MotionProfile(velocity, acceleration, deceleration, jerk, tolerance);
     }   //enableMotionProfile
+
+    /**
+     * This method suspends or resumes the software motion profile, keeping it configured: while suspended, new
+     * position targets go straight to the target (plain PID), e.g. while following a target that moves every loop,
+     * where restarting a profile each loop would only add lag. It takes effect from the next setPosition.
+     *
+     * @param suspend specifies true to suspend the profile, false to resume it.
+     */
+    public void suspendMotionProfile(boolean suspend)
+    {
+        synchronized (taskParams)
+        {
+            profileSuspended = suspend;
+        }
+    }   //suspendMotionProfile
+
+    /**
+     * This method checks if the software motion profile is suspended (see suspendMotionProfile).
+     *
+     * @return true if suspended, false otherwise.
+     */
+    public boolean isMotionProfileSuspended()
+    {
+        synchronized (taskParams)
+        {
+            return profileSuspended;
+        }
+    }   //isMotionProfileSuspended
 
     /**
      * This method disables software motion profile support.
      */
-    @Override
     public void disableMotionProfile()
     {
-        motionProfile = null;
+        synchronized (taskParams)
+        {
+            motionProfile = null;
+            profileStartTime = null;
+        }
     }   //disableMotionProfile
 
     /**
      * This method returns the current profiled velocity when running to the set position target.
      *
-     * @return profiled velocity at the current position.
+     * @return profiled velocity at the current position (signed toward the target), 0 without a motion profile.
      */
     public double getProfiledPositionVelocity()
     {
@@ -1686,7 +1720,10 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         {
             if (softwarePidEnabled)
             {
-                target = taskParams.softwarePidCtrl != null? taskParams.softwarePidCtrl.getPositionSetpoint(): 0.0;
+                // With a motion profile, the PID set point moves along the profile: return the final target.
+                target = taskParams.softwarePidCtrl == posPidCtrl && motionProfile != null && profileStartTime != null?
+                             taskParams.motorValue:
+                         taskParams.softwarePidCtrl != null? taskParams.softwarePidCtrl.getPositionSetpoint(): 0.0;
             }
             else
             {
@@ -1773,6 +1810,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             if (controlMode != taskParams.currControlMode)
             {
                 // We are changing control mode, clear all previous remembered values.
+                profileStartTime = null;
                 controllerPower = null;
                 controllerVelocity = null;
                 controllerPosition = null;
@@ -2495,8 +2533,29 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                 {
                     // Doing software PID control.
                     // powerLimit is already set in taskParams.
+                    double currTime = TrcTimer.getCurrentTime();
+                    double profileStartPos = getPosition();
+                    double profileStartVel = 0.0;
+
+                    boolean useProfile = motionProfile != null && !profileSuspended;
+
+                    if (useProfile && profileStartTime != null && taskParams.currControlMode == ControlMode.Position)
+                    {
+                        // New target in the middle of a profiled move (or hold): start from the current set points
+                        // so the motion stays smooth.
+                        double profileTime = currTime - profileStartTime;
+                        profileStartPos = motionProfile.getPosition(profileTime);
+                        profileStartVel = motionProfile.getVelocity(profileTime);
+                    }
                     setSoftwarePidPosition(params.motorValue);
                     profiledVelocity = null;
+                    profileStartTime = null;
+                    if (useProfile)
+                    {
+                        motionProfile.start(profileStartPos, profileStartVel, params.motorValue);
+                        profileStartTime = currTime;
+                        profiledVelocity = profileStartVel;
+                    }
                 }
                 else
                 {
@@ -2568,8 +2627,9 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                 if (delay > 0.0)
                 {
                     // The motor may be spinning, let's stop it but don't change the control mode we already set in
-                    // setTaskParams above.
+                    // setTaskParams above. A motion profile then starts from rest after the delay.
                     setControllerMotorPower(0.0, false, true);
+                    profileStartTime = null;
                     timer.set(delay, this::delayPositionExpiredCallback, taskParams);
                 }
                 else
@@ -3612,7 +3672,13 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                     if (taskParams.softwarePidCtrl != null)
                     {
                         // Do Software PID control.
-                        onTarget = taskParams.softwarePidCtrl.isOnTarget(taskParams.softwarePidTolerance);
+                        // Time into the software position motion profile, null without one.
+                        Double profileTime =
+                            taskParams.softwarePidCtrl == posPidCtrl && motionProfile != null &&
+                            profileStartTime != null? TrcTimer.getCurrentTime() - profileStartTime: null;
+                        // With a motion profile, on target only once the profile has reached the target.
+                        onTarget = taskParams.softwarePidCtrl.isOnTarget(taskParams.softwarePidTolerance) &&
+                                   (profileTime == null || motionProfile.isFinished(profileTime));
                         stalled = taskParams.softwarePidCtrl.isStalled();
 
                         if (!taskParams.holdTarget && (onTarget || expired || stalled))
@@ -3640,9 +3706,21 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                             }
                             else
                             {
-                                // Position profile velocity (null without a motion profile).
-                                profiledVelocity = calculateTargetVel(getPosition());
-                                pidPower = taskParams.softwarePidCtrl.calculate(null, null, profiledVelocity, null);
+                                if (profileTime != null)
+                                {
+                                    // Follow the motion profile: its position set point, with its velocity and
+                                    // acceleration as FeedForward.
+                                    profiledVelocity = motionProfile.getVelocity(profileTime);
+                                    pidPower = taskParams.softwarePidCtrl.calculate(
+                                        null, motionProfile.getPosition(profileTime), profiledVelocity,
+                                        motionProfile.getAcceleration(profileTime));
+                                }
+                                else
+                                {
+                                    // Straight to the target (set by setTarget, zero velocity set point).
+                                    profiledVelocity = null;
+                                    pidPower = taskParams.softwarePidCtrl.calculate(null, null, null, null);
+                                }
                             }
                             if (taskParams.holdTarget && taskParams.softwarePidCtrl == posPidCtrl &&
                                 posPidParams.holdDeadband != null)
@@ -3840,33 +3918,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             }
         }
     }   //pidCtrlTask
-
-    /**
-     * This method calculates the target velocity at the current position for position motion profile.
-     *
-     * @param pos specifies the current position.
-     * @return calculated target velocity.
-     */
-    private Double calculateTargetVel(double pos)
-    {
-        Double targetVel = null;
-
-        if (motionProfile != null)
-        {
-            // v/t = a, d = v*t/2 (constant acceleration from rest is a triangle)
-            // t = v/a, d = v*(v/a)/2 = v^2/2a
-            // => v^2 = 2*a*d
-            // => v = sqrt(2*a*d)
-            double velOnAccel = Math.sqrt(2.0 * motionProfile.acceleration * Math.abs(pos - taskParams.startValue));
-            double velOnDecel = Math.sqrt(2.0 * motionProfile.deceleration * Math.abs(taskParams.motorValue - pos));
-            targetVel = Math.min(Math.min(velOnAccel, velOnDecel), motionProfile.velocity);
-            tracer.traceDebug(
-                instanceName, "currPos=%f, velOnAccel=%f, velOnDecel=%f, cruiseVel=%f, targetVel=%f",
-                pos, velOnAccel, velOnDecel, motionProfile.velocity, targetVel);
-        }
-
-        return targetVel;
-    }   //calculateTargetVel
 
     //
     // Reset position on digital trigger support.

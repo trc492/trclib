@@ -379,24 +379,23 @@ public interface TrcMotorController
     boolean isVoltageCompensationEnabled();
 
     /**
-     * This method enables motion profile support.
+     * This method enables the motor controller's own (native) motion profile for its native position control (e.g.
+     * CTRE Motion Magic, REV MAXMotion). Each controller uses the parameters it supports and documents the ones it
+     * ignores. For a software motion profile with software PID control, see TrcMotor.enableMotionProfile.
      *
-     * @param useSoftwarePid specifies true to use software PID motion profile, false to use native motor motion
-     *        profile.
-     * @param velocity specifies cruise velocity in the unit of rps.
-     * @param acceleration specifies acceleration in the unit of rot per sec^2.
-     * @param deceleration specifies deceleration in the unit of rot per sec^2.
-     * @param jerk specifies acceleration derivation in the unit of rot per sec^3.
-     * @param tolerance specifies close-loop tolerance in unit of rot.
+     * @param velocity specifies the cruise velocity in the controller's units per second.
+     * @param acceleration specifies the acceleration in the controller's units per second squared.
+     * @param jerk specifies the jerk (rate of change of acceleration, for an S-curve profile) in the controller's units
+     *        per second cubed.
+     * @param tolerance specifies the allowed profile error in the controller's units.
+     * @throws UnsupportedOperationException if the motor controller has no native motion profile.
      */
-    void enableMotionProfile(
-        boolean useSoftwarePid, double velocity, double acceleration, double deceleration, double jerk,
-        double tolerance);
+    void enableNativeMotionProfile(double velocity, double acceleration, double jerk, double tolerance);
 
     /**
-     * This method disables motion profile support.
+     * This method disables the motor controller's own (native) motion profile.
      */
-    void disableMotionProfile();
+    void disableNativeMotionProfile();
 
     /**
      * This method sets this motor to follow another motor. Motor subclass should override this if it supports this

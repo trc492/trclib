@@ -151,7 +151,7 @@ public class TrcShooter implements TrcExclusiveSubsystem
             STAGNATED,
             MAX_ITERATIONS,
             SKIPPED_NO_MOTION
-        }
+        }   //enum ExitReason
 
         public ExitReason exitReason = null;
         public int iterations = 0;
@@ -178,7 +178,7 @@ public class TrcShooter implements TrcExclusiveSubsystem
                    "\nvShooterRadial=" + vShooterRadial +
                    "\nvEffective=" + vEffective + ")";
         }   //toString
-    }   //class AimConvergenceStats
+    }   //class AimConvergenceState
 
     public static class TargetTrackingParams
     {
@@ -244,6 +244,9 @@ public class TrcShooter implements TrcExclusiveSubsystem
     private volatile double panVelocity = 0.0;
     // Cleared once the pan motor turns out not to report velocity, then velocity is computed from the pan angle.
     private boolean panVelocityMeasured = true;
+    // False: the pan and tilt motion profiles (if any) are suspended while they track a target (they move every loop,
+    // and restarting a profile each loop only adds lag); presets and one-off aims still use them.
+    private boolean motionProfileWhileTracking = false;
 
     /**
      * Constructor: Creates an instance of the object.
@@ -445,6 +448,19 @@ public class TrcShooter implements TrcExclusiveSubsystem
     }   //targetTrackingTask
 
     /**
+     * This method sets whether the pan and tilt keep their motion profiles (TrcMotor.enableMotionProfile, if any)
+     * while they track a target. Default is false: they follow the target with plain PID (its target moves every
+     * loop, and restarting a profile each loop only adds lag); presets and one-off aims use the profiles. Applies
+     * from the next enableTargetTracking.
+     *
+     * @param enabled specifies true to keep the profiles while tracking, false to suspend them.
+     */
+    public void setMotionProfileWhileTracking(boolean enabled)
+    {
+        motionProfileWhileTracking = enabled;
+    }   //setMotionProfileWhileTracking
+
+    /**
      * This method checks if Target Tracking is enabled.
      *
      * @return true if Target Tracking is enabled, false if disabled.
@@ -476,6 +492,15 @@ public class TrcShooter implements TrcExclusiveSubsystem
         if (!trackingParams.trackFlywheelVel) stopShootMotors();
         if (!trackingParams.trackTiltPos && tiltMotor != null) tiltMotor.cancel();
         if (!trackingParams.trackPanPos && panMotor != null) panMotor.cancel();
+        // Tracked pan/tilt follow the target without their motion profile (unless motionProfileWhileTracking).
+        if (tiltMotor != null)
+        {
+            tiltMotor.suspendMotionProfile(trackingParams.trackTiltPos && !motionProfileWhileTracking);
+        }
+        if (panMotor != null)
+        {
+            panMotor.suspendMotionProfile(trackingParams.trackPanPos && !motionProfileWhileTracking);
+        }
 
         this.aimInfoSource = aimInfoSource;
         if (targetTrackingParams.getAndSet(trackingParams) == null)
@@ -495,6 +520,9 @@ public class TrcShooter implements TrcExclusiveSubsystem
         {
             tracer.traceInfo(instanceName, "Disable Target Tracking.");
             stopTargetTracking();
+            // Presets and one-off aims use the motion profiles again.
+            if (tiltMotor != null) tiltMotor.suspendMotionProfile(false);
+            if (panMotor != null) panMotor.suspendMotionProfile(false);
             targetTrackingTaskObj.unregisterTask();
             aimInfoSource = null;
             // Pan velocity is only updated while tracking, don't leave a stale value.
@@ -952,7 +980,7 @@ public class TrcShooter implements TrcExclusiveSubsystem
         tracer.traceDebug(
             instanceName, "robotVel=%s, omegaDeg=%f\nAimConvergenceState=%s", robotVel, omegaDeg, state);
         return compensatedInfo;
-    }   //compensatedRobotMotion
+    }   //compensateRobotMotion
 
     /**
      * This method computes the exit velocity from the given flywheel RPM and tiltAngle.
