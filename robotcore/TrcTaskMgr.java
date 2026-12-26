@@ -22,10 +22,10 @@
 
 package trclib.robotcore;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import trclib.timer.TrcTimer;
@@ -39,9 +39,7 @@ public class TrcTaskMgr
     private static final String moduleName = TrcTaskMgr.class.getSimpleName();
     private static final TrcDbgTrace tracer = new TrcDbgTrace();
 
-    public static long PERIODIC_INTERVAL_MS = 0;    // in msec (0: run as fast as you can)
     public static final long IO_INTERVAL_MS = 10;   // in msec
-    public static final long TASKTIME_THRESHOLD_MS = PERIODIC_INTERVAL_MS > 0? PERIODIC_INTERVAL_MS * 2: 50;
 
     /**
      * These are the task type TrcTaskMgr supports:
@@ -184,8 +182,10 @@ public class TrcTaskMgr
         private final long[] taskStartTimes = new long[TaskType.values().length];
         private final long[] taskTotalIntervals = new long[TaskType.values().length];
         private final long[] taskTotalElapsedTimes = new long[TaskType.values().length];
+        private final long[] taskMaxElapsedTimes = new long[TaskType.values().length];
         private final int[] taskTimeSlotCounts = new int[TaskType.values().length];
         private TrcPeriodicThread<Object> taskThread = null;
+        private LoopMonitor standaloneMonitor = null;   //Only for STANDALONE_TASK, which has its own thread.
 
         /**
          * Constructor: Creates an instance of the task object with the given name
@@ -204,6 +204,7 @@ public class TrcTaskMgr
                 taskStartTimes[i] = 0;
                 taskTotalIntervals[i] = 0;
                 taskTotalElapsedTimes[i] = 0;
+                taskMaxElapsedTimes[i] = 0;
                 taskTimeSlotCounts[i] = 0;
             }
         }   //TaskObject
@@ -242,6 +243,11 @@ public class TrcTaskMgr
             {
                 if (type == TaskType.STANDALONE_TASK)
                 {
+                    // Create the monitor before the thread that uses it.
+                    if (standaloneMonitor == null)
+                    {
+                        standaloneMonitor = new LoopMonitor(taskName + "." + TaskType.STANDALONE_TASK);
+                    }
                     taskThread = new TrcPeriodicThread<>(taskName, this::standaloneTask, null, taskPriority);
                     taskThread.setProcessingInterval(taskInterval);
                     taskThread.setTaskEnabled(true);
@@ -421,9 +427,11 @@ public class TrcTaskMgr
          */
         private void standaloneTask(Object context)
         {
+            standaloneMonitor.beginLoop(getTaskInterval()*1000000L);
             recordStartTime(TaskType.STANDALONE_TASK);
             task.runTask(TaskType.STANDALONE_TASK, TrcRobot.getRunMode(), false);
             recordElapsedTime(TaskType.STANDALONE_TASK);
+            standaloneMonitor.endLoop();
         }   //standaloneTask
 
         /**
@@ -445,8 +453,9 @@ public class TrcTaskMgr
          * This method records the task elapsed time in the task performance arrays.
          *
          * @param taskType specifies the task type to index into the task performance arrays.
+         * @return task elapsed time in nanoseconds.
          */
-        private synchronized void recordElapsedTime(TaskType taskType)
+        private synchronized long recordElapsedTime(TaskType taskType)
         {
             long currNanoTime = TrcTimer.getNanoTime();
             long startTime = taskStartTimes[taskType.value];
@@ -455,21 +464,21 @@ public class TrcTaskMgr
             taskTotalElapsedTimes[taskType.value] += elapsedTime;
             taskTimeSlotCounts[taskType.value]++;
 
-            if (tracer.isMsgLevelEnabled(TrcDbgTrace.MsgLevel.DEBUG))
+            if (elapsedTime > taskMaxElapsedTimes[taskType.value])
             {
-                tracer.traceVerbose(
+                taskMaxElapsedTimes[taskType.value] = elapsedTime;
+            }
+
+            if (tracer.isMsgLevelEnabled(TrcDbgTrace.MsgLevel.VERBOSE))
+            {
+                tracer.traceMsg(
                     moduleName,
                     taskName + "." + taskType +
                     ": start=" + (startTime/1000000000.0) +
                     ", elapsed=" + (elapsedTime/1000000000.0));
-                long timeThreshold = getTaskInterval()*1000000; //convert to nanoseconds.
-                if (timeThreshold == 0) timeThreshold = TASKTIME_THRESHOLD_MS * 1000000L;
-                if (timeThreshold > 0 && elapsedTime > timeThreshold)
-                {
-                    tracer.traceWarn(
-                        moduleName, taskName + "." + taskType + " takes too long (" + (elapsedTime/1000000000.0));
-                }
             }
+
+            return elapsedTime;
         }   //recordElapsedTime
 
         /**
@@ -485,6 +494,17 @@ public class TrcTaskMgr
         }   //getAverageTaskElapsedTime
 
         /**
+         * This method returns the longest task elapsed time in seconds.
+         *
+         * @param taskType specifies the task type to index into the task performance arrays.
+         * @return maximum task elapsed time in seconds.
+         */
+        private synchronized double getMaxTaskElapsedTime(TaskType taskType)
+        {
+            return taskMaxElapsedTimes[taskType.value]/1000000000.0;
+        }   //getMaxTaskElapsedTime
+
+        /**
          * This method returns the average task interval time in seconds.
          *
          * @param taskType specifies the task type to index into the task performance arrays.
@@ -497,6 +517,153 @@ public class TrcTaskMgr
         }   //getAverageTaskInterval
 
     }   //class TaskObject
+
+    /**
+     * This class checks if a loop finishes within its period. The tasks on the same thread share its period, so what
+     * matters is the time they take together: a slow task, or many short ones, delay all the others. It warns when the
+     * loop overruns several times in a row, because a single overrun may just be the garbage collector, and names the
+     * slowest tasks of the last overrun. The times are wall clock, so a task that was preempted or was waiting for a
+     * lock also looks slow. All methods must be called on the thread that runs the loop.
+     */
+    private static class LoopMonitor
+    {
+        private static final int NUM_OVERRUNS_TO_WARN = 3;
+        private static final long WARN_INTERVAL_NS = 5000000000L;
+        private static final int NUM_SLOWEST_TASKS = 3;
+
+        private final String loopName;
+        private final TaskObject[] slowestTasks = new TaskObject[NUM_SLOWEST_TASKS];
+        private final TaskType[] slowestTaskTypes = new TaskType[NUM_SLOWEST_TASKS];
+        private final long[] slowestTaskTimes = new long[NUM_SLOWEST_TASKS];
+        private int numSlowestTasks = 0;
+        private long totalTaskTime = 0;
+        private long periodNanoTime = 0;
+        private long startNanoTime = 0;
+        private boolean loopActive = false;
+        private int numOverruns = 0;
+        private Long lastWarnNanoTime = null;
+
+        /**
+         * Constructor: Creates an instance of the object.
+         *
+         * @param loopName specifies the name of the loop to use in the warning.
+         */
+        private LoopMonitor(String loopName)
+        {
+            this.loopName = loopName;
+        }   //LoopMonitor
+
+        /**
+         * This method is called at the beginning of the loop.
+         *
+         * @param periodNanoTime specifies the loop period in nanoseconds, zero if the loop is free running and has no
+         *        time limit.
+         */
+        private void beginLoop(long periodNanoTime)
+        {
+            this.periodNanoTime = periodNanoTime;
+            numSlowestTasks = 0;
+            totalTaskTime = 0;
+            startNanoTime = TrcTimer.getNanoTime();
+            loopActive = true;
+        }   //beginLoop
+
+        /**
+         * This method is called after a task was run in the loop to keep track of the slowest tasks. It does nothing
+         * if it is called outside of the loop.
+         *
+         * @param taskObj specifies the task.
+         * @param taskType specifies the task type that was run.
+         * @param elapsedNanoTime specifies the task elapsed time in nanoseconds.
+         */
+        private void recordTask(TaskObject taskObj, TaskType taskType, long elapsedNanoTime)
+        {
+            if (loopActive)
+            {
+                int index = numSlowestTasks;
+
+                totalTaskTime += elapsedNanoTime;
+                // The list is sorted, slowest first. Find where the task belongs.
+                while (index > 0 && elapsedNanoTime > slowestTaskTimes[index - 1])
+                {
+                    index--;
+                }
+
+                if (index < NUM_SLOWEST_TASKS)
+                {
+                    if (numSlowestTasks < NUM_SLOWEST_TASKS)
+                    {
+                        numSlowestTasks++;
+                    }
+
+                    for (int i = numSlowestTasks - 1; i > index; i--)
+                    {
+                        slowestTasks[i] = slowestTasks[i - 1];
+                        slowestTaskTypes[i] = slowestTaskTypes[i - 1];
+                        slowestTaskTimes[i] = slowestTaskTimes[i - 1];
+                    }
+                    slowestTasks[index] = taskObj;
+                    slowestTaskTypes[index] = taskType;
+                    slowestTaskTimes[index] = elapsedNanoTime;
+                }
+            }
+        }   //recordTask
+
+        /**
+         * This method is called at the end of the loop to check for an overrun.
+         */
+        private void endLoop()
+        {
+            if (loopActive)
+            {
+                long currNanoTime = TrcTimer.getNanoTime();
+                long elapsedNanoTime = currNanoTime - startNanoTime;
+
+                loopActive = false;
+                if (periodNanoTime > 0 && elapsedNanoTime > periodNanoTime)
+                {
+                    numOverruns++;
+                    if (numOverruns >= NUM_OVERRUNS_TO_WARN &&
+                        (lastWarnNanoTime == null || currNanoTime - lastWarnNanoTime >= WARN_INTERVAL_NS))
+                    {
+                        lastWarnNanoTime = currNanoTime;
+                        printOverrun(elapsedNanoTime);
+                    }
+                }
+                else
+                {
+                    numOverruns = 0;
+                }
+            }
+        }   //endLoop
+
+        /**
+         * This method prints the overrun warning with the slowest tasks of the loop.
+         *
+         * @param elapsedNanoTime specifies the loop elapsed time in nanoseconds.
+         */
+        private void printOverrun(long elapsedNanoTime)
+        {
+            StringBuilder msg = new StringBuilder(String.format(
+                Locale.US, "%s overran %d times in a row, last took %.1f ms of %.1f ms",
+                loopName, numOverruns, elapsedNanoTime/1000000.0, periodNanoTime/1000000.0));
+
+            if (numSlowestTasks > 0)
+            {
+                msg.append(": ");
+                for (int i = 0; i < numSlowestTasks; i++)
+                {
+                    msg.append(String.format(
+                        Locale.US, "%s.%s=%.1f, ",
+                        slowestTasks[i], slowestTaskTypes[i], slowestTaskTimes[i]/1000000.0));
+                }
+                // Code that is not in a task (e.g. the periodic method of the robot mode and event callbacks).
+                msg.append(String.format(Locale.US, "not in tasks=%.1f", (elapsedNanoTime - totalTaskTime)/1000000.0));
+            }
+            tracer.traceWarn(moduleName, msg.toString());
+        }   //printOverrun
+
+    }   //class LoopMonitor
 
     private static class IoLoopCallbacks
     {
@@ -513,9 +680,11 @@ public class TrcTaskMgr
 
     }   //class IoLoopCallbacks
 
+    private static final LoopMonitor mainLoopMonitor = new LoopMonitor("Main loop");
+    private static final LoopMonitor ioLoopMonitor = new LoopMonitor("IO thread loop");
     private static final List<TaskObject> taskList = new CopyOnWriteArrayList<>();
     private static TrcPeriodicThread<Object> ioThread = null;
-    private static final ArrayList<IoLoopCallbacks> ioLoopCallbackList = new ArrayList<>();
+    private static final List<IoLoopCallbacks> ioLoopCallbackList = new CopyOnWriteArrayList<>();
     private static final HashMap<String, IoLoopCallbacks> ioLoopCallbackMap = new HashMap<>();
 
     /**
@@ -580,6 +749,28 @@ public class TrcTaskMgr
     }   //shutdown
 
     /**
+     * This method is called by the platform code on the main robot thread at the beginning of every main loop, before
+     * the PRE_PERIODIC tasks, to check if the main loop finishes within its period. It is optional: the main loop is
+     * not checked if it is not called.
+     *
+     * @param loopPeriod specifies the main loop period in seconds, zero if the main loop is free running and has no
+     *        time limit.
+     */
+    public static void beginMainLoop(double loopPeriod)
+    {
+        mainLoopMonitor.beginLoop((long) (loopPeriod*1000000000.0));
+    }   //beginMainLoop
+
+    /**
+     * This method is called by the platform code on the main robot thread at the end of every main loop, after the
+     * POST_PERIODIC tasks. It prints a warning with the slowest tasks if the main loop keeps overrunning its period.
+     */
+    public static void endMainLoop()
+    {
+        mainLoopMonitor.endLoop();
+    }   //endMainLoop
+
+    /**
      * This method is called by the main robot thread to enumerate the task list and calls all the tasks that matches
      * the given task type.
      *
@@ -590,6 +781,9 @@ public class TrcTaskMgr
      */
     public static void executeTaskType(TaskType type, TrcRobot.RunMode mode, boolean slowPeriodicLoop)
     {
+        LoopMonitor loopMonitor =
+            type == TaskType.INPUT_TASK || type == TaskType.OUTPUT_TASK? ioLoopMonitor: mainLoopMonitor;
+
         for (TaskObject taskObj: taskList)
         {
             if (taskObj.hasType(type))
@@ -597,7 +791,7 @@ public class TrcTaskMgr
                 Task task = taskObj.getTask();
                 taskObj.recordStartTime(type);
                 task.runTask(type, mode, slowPeriodicLoop);
-                taskObj.recordElapsedTime(type);
+                loopMonitor.recordTask(taskObj, type, taskObj.recordElapsedTime(type));
             }
         }
     }   //executeTaskType
@@ -655,6 +849,7 @@ public class TrcTaskMgr
     {
         TrcRobot.RunMode runMode = TrcRobot.getRunMode();
 
+        ioLoopMonitor.beginLoop(IO_INTERVAL_MS*1000000L);
         for (IoLoopCallbacks ioCallbacks: ioLoopCallbackList)
         {
             if (ioCallbacks.ioLoopBeginCallback != null)
@@ -673,10 +868,12 @@ public class TrcTaskMgr
                 ioCallbacks.ioLoopEndCallback.ioTaskCallback(runMode);
             }
         }
+        ioLoopMonitor.endLoop();
     }   //ioTask
 
     /**
-     * This method prints the performance metrics of all tasks.
+     * This method prints the performance metrics of all tasks: average elapsed time/average interval (longest elapsed
+     * time), in seconds.
      */
     public static void printTaskPerformanceMetrics()
     {
@@ -698,7 +895,10 @@ public class TrcTaskMgr
                        .append("=")
                        .append(taskElapsedTime)
                        .append("/")
-                       .append(taskInterval);
+                       .append(taskInterval)
+                       .append(" (max=")
+                       .append(taskObj.getMaxTaskElapsedTime(taskType))
+                       .append(")");
                 }
             }
 
@@ -725,6 +925,6 @@ public class TrcTaskMgr
             }
             tracer.traceInfo(moduleName, taskObj + ": " + msg);
         }
-    }   //printAllRegisteredTask
+    }   //printAllRegisteredTasks
 
-}   //class TaskMgr
+}   //class TrcTaskMgr
