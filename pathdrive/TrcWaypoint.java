@@ -41,7 +41,7 @@ public class TrcWaypoint
 {
     public int index;
     public double timeStep;
-    public TrcPose2D pose;
+    public TrcPose2d pose;
     public double encoderPosition;
     public double velocity;
     public double acceleration;
@@ -59,7 +59,7 @@ public class TrcWaypoint
      * @param jerk         specifies the tangential jerk at this point.
      */
     public TrcWaypoint(
-        double timeStep, TrcPose2D pose, double position, double velocity, double acceleration, double jerk)
+        double timeStep, TrcPose2d pose, double position, double velocity, double acceleration, double jerk)
     {
         this.index = -1;
         this.timeStep = timeStep;
@@ -86,7 +86,7 @@ public class TrcWaypoint
             double timeStep, double x, double y, double heading, double position, double velocity,
             double acceleration, double jerk)
     {
-        this(timeStep, new TrcPose2D(x, y, heading), position, velocity, acceleration, jerk);
+        this(timeStep, new TrcPose2d(x, y, heading), position, velocity, acceleration, jerk);
     }   //TrcWaypoint
 
     /**
@@ -123,7 +123,7 @@ public class TrcWaypoint
      * @param pose specifies the position of the way point.
      * @param velocity specifies the velocity of the way point.
      */
-    public TrcWaypoint(TrcPose2D pose, TrcPose2D velocity)
+    public TrcWaypoint(TrcPose2d pose, TrcPose2d velocity)
     {
         this(0.0, pose, 0.0, velocity != null? TrcUtil.magnitude(velocity.x, velocity.y): 0.0, 0.0, 0.0);
         simpleWaypoint = true;
@@ -135,7 +135,7 @@ public class TrcWaypoint
      * @param pose specifies the position of the way point.
      * @param velocity specifies the velocity of the way point.
      */
-    public TrcWaypoint(TrcPose2D pose, double velocity)
+    public TrcWaypoint(TrcPose2d pose, double velocity)
     {
         this(0.0, pose, 0.0, velocity, 0.0, 0.0);
         simpleWaypoint = true;
@@ -151,7 +151,7 @@ public class TrcWaypoint
      */
     public TrcWaypoint(double x, double y, double heading, double velocity)
     {
-        this(0.0, new TrcPose2D(x, y, heading), 0.0, velocity, 0.0, 0.0);
+        this(0.0, new TrcPose2d(x, y, heading), 0.0, velocity, 0.0, 0.0);
         simpleWaypoint = true;
     }   //TrcWaypoint
 
@@ -249,7 +249,7 @@ public class TrcWaypoint
         return waypoints;
     }   //loadPointsFromCsv
 
-    public TrcPose2D getPositionPose()
+    public TrcPose2d getPositionPose()
     {
         // Codereview: should pose be cloned? I don't think so.
         return pose;

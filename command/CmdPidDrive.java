@@ -28,7 +28,7 @@ import trclib.controller.TrcPidController;
 import trclib.drivebase.TrcDriveBase;
 import trclib.driverio.TrcDashboard;
 import trclib.pathdrive.TrcPidDrive;
-import trclib.pathdrive.TrcPose2D;
+import trclib.pathdrive.TrcPose2d;
 import trclib.robotcore.TrcCommand;
 import trclib.robotcore.TrcEvent;
 import trclib.robotcore.TrcStateMachine;
@@ -72,7 +72,7 @@ public class CmdPidDrive extends TrcCommand
     private Double drivePowerLimit;
     private Double turnPowerLimit;
     private TrcPidController.PidCoefficients tunePidCoeff;
-    private TrcPose2D[] pathPoints = null;
+    private TrcPose2d[] pathPoints = null;
     private int pathIndex;
 
     private TrcPidController tunePidCtrl = null;
@@ -135,7 +135,7 @@ public class CmdPidDrive extends TrcCommand
      */
     public void setPath(
         double delay, Double drivePowerLimit, Double turnPowerLimit, TrcPidController.PidCoefficients tunePidCoeff,
-        TrcPose2D... pathPoints)
+        TrcPose2d... pathPoints)
     {
         if (pathPoints.length == 0)
         {

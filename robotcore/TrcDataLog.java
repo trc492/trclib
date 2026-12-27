@@ -25,8 +25,8 @@ package trclib.robotcore;
 import java.io.File;
 
 import trclib.dataprocessor.TrcUtil;
-import trclib.pathdrive.TrcPose2D;
-import trclib.pathdrive.TrcPose3D;
+import trclib.pathdrive.TrcPose2d;
+import trclib.pathdrive.TrcPose3d;
 import trclib.timer.TrcTimer;
 
 /**
@@ -562,7 +562,7 @@ public class TrcDataLog
     public static class Pose2dEntry extends Entry
     {
         // Last value (inches/degrees) and the struct payload (meters/radians), reused. Guarded by this entry's lock.
-        private final TrcPose2D lastValue = new TrcPose2D();
+        private final TrcPose2d lastValue = new TrcPose2d();
         private final double[] payload = new double[3];
         private boolean hasLastValue = false;
 
@@ -582,7 +582,7 @@ public class TrcDataLog
          * @param pose specifies the pose (x and y in inches, angle in degrees).
          * @param timestamp specifies the time of the pose in seconds (TrcTimer.getCurrentTime() time base).
          */
-        public void append(TrcPose2D pose, double timestamp)
+        public void append(TrcPose2d pose, double timestamp)
         {
             appendMicros(pose, toMicros(timestamp));
         }   //append
@@ -592,7 +592,7 @@ public class TrcDataLog
          *
          * @param pose specifies the pose (x and y in inches, angle in degrees).
          */
-        public void append(TrcPose2D pose)
+        public void append(TrcPose2d pose)
         {
             appendMicros(pose, nowMicros());
         }   //append
@@ -603,7 +603,7 @@ public class TrcDataLog
          * @param pose specifies the pose (x and y in inches, angle in degrees).
          * @param micros specifies the timestamp in microseconds.
          */
-        private synchronized void appendMicros(TrcPose2D pose, long micros)
+        private synchronized void appendMicros(TrcPose2d pose, long micros)
         {
             TrcWpiLogWriter fileWriter = writer;
 
@@ -624,7 +624,7 @@ public class TrcDataLog
          *
          * @return copy of the last pose (inches/degrees), null if none yet.
          */
-        public synchronized TrcPose2D getLastValue()
+        public synchronized TrcPose2d getLastValue()
         {
             return hasLastValue? lastValue.clone(): null;
         }   //getLastValue
@@ -664,7 +664,7 @@ public class TrcDataLog
     {
         // Last value (inches/degrees) and the struct payload (meters, quaternion), reused. Guarded by this entry's
         // lock.
-        private final TrcPose3D lastValue = new TrcPose3D();
+        private final TrcPose3d lastValue = new TrcPose3d();
         private final double[] payload = new double[7];
         private boolean hasLastValue = false;
 
@@ -685,7 +685,7 @@ public class TrcDataLog
          *        signs).
          * @param timestamp specifies the time of the pose in seconds (TrcTimer.getCurrentTime() time base).
          */
-        public void append(TrcPose3D pose, double timestamp)
+        public void append(TrcPose3d pose, double timestamp)
         {
             appendMicros(pose, toMicros(timestamp));
         }   //append
@@ -696,7 +696,7 @@ public class TrcDataLog
          * @param pose specifies the pose (x, y and z in inches, roll, pitch and yaw in degrees, WPILib order and
          *        signs).
          */
-        public void append(TrcPose3D pose)
+        public void append(TrcPose3d pose)
         {
             appendMicros(pose, nowMicros());
         }   //append
@@ -707,7 +707,7 @@ public class TrcDataLog
          * @param pose specifies the pose (inches and degrees).
          * @param micros specifies the timestamp in microseconds.
          */
-        private synchronized void appendMicros(TrcPose3D pose, long micros)
+        private synchronized void appendMicros(TrcPose3d pose, long micros)
         {
             TrcWpiLogWriter fileWriter = writer;
 
@@ -740,7 +740,7 @@ public class TrcDataLog
          *
          * @return copy of the last pose (inches/degrees), null if none yet.
          */
-        public synchronized TrcPose3D getLastValue()
+        public synchronized TrcPose3d getLastValue()
         {
             return hasLastValue? lastValue.clone(): null;
         }   //getLastValue

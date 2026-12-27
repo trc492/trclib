@@ -29,8 +29,8 @@ import java.util.Arrays;
 import java.util.Locale;
 
 import trclib.dataprocessor.TrcUtil;
-import trclib.pathdrive.TrcPose2D;
-import trclib.pathdrive.TrcPose3D;
+import trclib.pathdrive.TrcPose2d;
+import trclib.pathdrive.TrcPose3d;
 import trclib.robotcore.TrcDbgTrace;
 
 /**
@@ -100,7 +100,7 @@ public class TrcVision
         public int camImageWidth = 0, camImageHeight = 0;
         public Double camHFov = null, camVFov = null;
         public LensInfo lensInfo = null;
-        public TrcPose3D camPose = null;
+        public TrcPose3d camPose = null;
         public TrcHomographyMapper.Rectangle cameraRect = null;
         public TrcHomographyMapper.Rectangle worldRect = null;
 
@@ -177,7 +177,7 @@ public class TrcVision
         public CameraInfo setCameraPose(
             double xOffset, double yOffset, double zOffset, double roll, double pitch, double yaw)
         {
-            this.camPose = new TrcPose3D(xOffset, yOffset, zOffset, roll, pitch, yaw);
+            this.camPose = new TrcPose3d(xOffset, yOffset, zOffset, roll, pitch, yaw);
             return this;
         }   //setCameraPose
 
@@ -223,7 +223,7 @@ public class TrcVision
          *                   AprilTag field pose to return.
          * @return appropriate AprilTag field pose.
          */
-        TrcPose3D getFieldPose(TargetInfo targetInfo);
+        TrcPose3d getFieldPose(TargetInfo targetInfo);
     }   //interface AprilTagFieldPose
 
     /**
@@ -256,7 +256,7 @@ public class TrcVision
          *
          * @return robot field pose.
          */
-        public abstract TrcPose2D getRobotPose();
+        public abstract TrcPose2d getRobotPose();
 
         /**
          * This method returns the projected 2D pose on the ground of the detected target relative to the camera. The
@@ -265,7 +265,7 @@ public class TrcVision
          *
          * @return pose of the detected target relative to camera, null if not supported.
          */
-        public abstract TrcPose2D getTargetPose();
+        public abstract TrcPose2d getTargetPose();
 
         /**
          * This method returns the target's real world ground distance from the camera.
@@ -282,7 +282,7 @@ public class TrcVision
          */
         public Double getTargetBearing()
         {
-            TrcPose2D targetPose = getTargetPose();
+            TrcPose2d targetPose = getTargetPose();
             return targetPose != null? Math.toDegrees(Math.atan2(targetPose.y, targetPose.x)): null;
         }   //getTargetBearing
 
@@ -353,9 +353,9 @@ public class TrcVision
         public final String label;
         protected final CameraInfo cameraInfo;
         protected final AprilTagFieldPose aprilTagFieldPoseCallback;
-        protected TrcPose2D robotPose = null;
-        protected TrcPose3D targetPose3d = null;
-        protected TrcPose2D targetPose2d = null;
+        protected TrcPose2d robotPose = null;
+        protected TrcPose3d targetPose3d = null;
+        protected TrcPose2d targetPose2d = null;
         protected Double targetDistance = null;
         protected Double targetWidth = null;
         protected Double normalizedTargetArea = null;
@@ -401,7 +401,7 @@ public class TrcVision
          *
          * @return pose of the detected target relative to camera, null if not supported.
          */
-        public TrcPose3D getTargetPose3d()
+        public TrcPose3d getTargetPose3d()
         {
             if (targetPose3d == null)
             {
@@ -426,8 +426,8 @@ public class TrcVision
          */
         public boolean isPoseSolutionValid(double angleTolerance)
         {
-            TrcPose3D measuredPose = getTargetPose3d();
-            TrcPose3D fieldPose =
+            TrcPose3d measuredPose = getTargetPose3d();
+            TrcPose3d fieldPose =
                 aprilTagFieldPoseCallback != null? aprilTagFieldPoseCallback.getFieldPose(this): null;
 
             return measuredPose != null &&
@@ -454,17 +454,17 @@ public class TrcVision
          * @param targetFieldPose specifies 3D field pose of the target.
          * @return calculated robot pose.
          */
-        protected TrcPose2D getRobotPoseByTargetFieldPose(TrcPose3D targetFieldPose)
+        protected TrcPose2d getRobotPoseByTargetFieldPose(TrcPose3d targetFieldPose)
         {
-            TrcPose2D pose = null;
-            TrcPose3D targetPoseRobotSpace = getTargetPose3d();
+            TrcPose2d pose = null;
+            TrcPose3d targetPoseRobotSpace = getTargetPose3d();
 
             if (targetPoseRobotSpace != null)
             {
-                // targetPoseRobotSpace is already on the floor, convert it to TrcPose2D.
-                TrcPose2D targetPoseRobotSpace2d = targetPoseRobotSpace.toTrcPose2D();
-                // targetFieldPose is also on the floor, convert it to TrcPose2D.
-                TrcPose2D targetFieldPose2d = targetFieldPose.toTrcPose2D();
+                // targetPoseRobotSpace is already on the floor, convert it to TrcPose2d.
+                TrcPose2d targetPoseRobotSpace2d = targetPoseRobotSpace.toTrcPose2d();
+                // targetFieldPose is also on the floor, convert it to TrcPose2d.
+                TrcPose2d targetFieldPose2d = targetFieldPose.toTrcPose2d();
                 // Apply 2D vector math to calculate the robot pose.
                 pose = targetFieldPose2d.addRelativePose(targetPoseRobotSpace2d.inverse());
                 TrcDbgTrace.globalTraceDebug(
@@ -482,7 +482,7 @@ public class TrcVision
          * @param knownWidth specifies the known width of the target in real world unit.
          * @return calculated target pose.
          */
-        protected TrcPose2D getTargetPoseByKnownWidth(double knownWidth)
+        protected TrcPose2d getTargetPoseByKnownWidth(double knownWidth)
         {
             if (pixelRect == null)
             {
@@ -499,7 +499,7 @@ public class TrcVision
                 // => distance = knownWidth * xFocalLength / pixelWidth
                 targetDistance = (knownWidth * cameraInfo.lensInfo.fx) / pixelRect.width;
                 // The target orientation is unknown.
-                targetPose2d = new TrcPose2D(
+                targetPose2d = new TrcPose2d(
                     targetDistance * Math.cos(bearingRad),
                     targetDistance * Math.sin(bearingRad),
                     0.0);
@@ -515,7 +515,7 @@ public class TrcVision
          * @param targetGroundOffset specifies ground offset of the target, zero if target is on the ground.
          * @return calculated target pose.
          */
-        protected TrcPose2D getTargetPoseByHomography(TrcHomographyMapper homographyMapper, double targetGroundOffset)
+        protected TrcPose2d getTargetPoseByHomography(TrcHomographyMapper homographyMapper, double targetGroundOffset)
         {
             if (pixelRect == null)
             {
@@ -548,7 +548,7 @@ public class TrcVision
                     targetDistance -= adjustment;
                 }
                 // The target orientation is unknown.
-                targetPose2d = new TrcPose2D(xDistanceFromCamera, yDistanceFromCamera, 0.0);
+                targetPose2d = new TrcPose2d(xDistanceFromCamera, yDistanceFromCamera, 0.0);
                 targetWidth = TrcUtil.magnitude(bottomRight.x - bottomLeft.x, bottomRight.y - bottomLeft.y);
             }
 
@@ -562,7 +562,7 @@ public class TrcVision
          * @param targetGroundOffset specifies the ground offset of the detected target.
          * @return calculated target pose.
          */
-        protected TrcPose2D getTargetPoseByPixelPosition(double targetGroundOffset)
+        protected TrcPose2d getTargetPoseByPixelPosition(double targetGroundOffset)
         {
             if (pixelRect == null)
             {
@@ -588,7 +588,7 @@ public class TrcVision
                 targetDistance = Math.abs(targetPitchFromGroundRad) < 1e-4?
                     Double.MAX_VALUE: (targetGroundOffset - cameraInfo.camPose.z)/Math.tan(targetPitchFromGroundRad);
                 // The target orientation is unknown.
-                targetPose2d = new TrcPose2D(
+                targetPose2d = new TrcPose2d(
                     targetDistance * Math.cos(targetBearingRad),
                     targetDistance * Math.sin(targetBearingRad),
                     0.0);

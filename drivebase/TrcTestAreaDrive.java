@@ -23,7 +23,7 @@
 package trclib.drivebase;
 
 import trclib.dataprocessor.TrcUtil;
-import trclib.pathdrive.TrcPose2D;
+import trclib.pathdrive.TrcPose2d;
 import trclib.robotcore.TrcDbgTrace;
 
 /**
@@ -57,7 +57,7 @@ public class TrcTestAreaDrive
     private final TrcDbgTrace tracer = new TrcDbgTrace();
     private final String instanceName;
     private final TrcDriveBase driveBase;
-    private TrcPose2D startPose = null;
+    private TrcPose2d startPose = null;
     private double runDistance = 0.0;
     private double lateralLimit = 0.0;
     private double drivePower = 0.0;
@@ -154,7 +154,7 @@ public class TrcTestAreaDrive
      *
      * @return robot pose relative to the start pose, null if not active.
      */
-    public TrcPose2D getAreaPose()
+    public TrcPose2d getAreaPose()
     {
         return startPose != null? driveBase.getFieldPosition().relativeTo(startPose): null;
     }   //getAreaPose
@@ -169,7 +169,7 @@ public class TrcTestAreaDrive
      */
     public boolean drive(double travelAngle)
     {
-        TrcPose2D areaPose = getAreaPose();
+        TrcPose2d areaPose = getAreaPose();
 
         if (areaPose == null)
         {

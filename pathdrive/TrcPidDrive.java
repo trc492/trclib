@@ -110,7 +110,7 @@ public class TrcPidDrive
     private boolean maintainHeading = false;
     private boolean canceled = false;
     private String owner = null;
-    private TrcPose2D absTargetPose;
+    private TrcPose2d absTargetPose;
 
     /**
      * Constructor: Create an instance of the object.
@@ -319,7 +319,7 @@ public class TrcPidDrive
      *
      * @return current absolute target pose.
      */
-    public synchronized TrcPose2D getAbsoluteTargetPose()
+    public synchronized TrcPose2d getAbsoluteTargetPose()
     {
         return absTargetPose.clone();
     }   //getAbsoluteTargetPose
@@ -329,7 +329,7 @@ public class TrcPidDrive
      *
      * @param pose specifies the pose to be set as the current absolute target pose.
      */
-    public synchronized void setAbsoluteTargetPose(TrcPose2D pose)
+    public synchronized void setAbsoluteTargetPose(TrcPose2d pose)
     {
         absTargetPose = pose;
     }   //setAbsoluteTargetPose
@@ -352,7 +352,7 @@ public class TrcPidDrive
      *
      * @param pose specifies the absolute pose of the robot relative to the origin of the coordinate system.
      */
-    public synchronized void setAbsolutePose(TrcPose2D pose)
+    public synchronized void setAbsolutePose(TrcPose2d pose)
     {
         driveBase.setFieldPosition(pose);
         setAbsoluteTargetPose(pose);
@@ -363,7 +363,7 @@ public class TrcPidDrive
      *
      * @return robot's current absolute pose.
      */
-    public synchronized TrcPose2D getAbsolutePose()
+    public synchronized TrcPose2d getAbsolutePose()
     {
         return driveBase.getFieldPosition();
     }   //getAbsolutePose
@@ -640,7 +640,7 @@ public class TrcPidDrive
         {
             this.owner = owner;
             // adding relative X, Y and turn targets to the absolute target pose.
-            TrcPose2D newAbsTargetPose = absTargetPose.addRelativePose(new TrcPose2D(xDelta, yDelta, turnDelta));
+            TrcPose2d newAbsTargetPose = absTargetPose.addRelativePose(new TrcPose2d(xDelta, yDelta, turnDelta));
             double xTarget, yTarget, turnTarget;
 
             tracer.traceDebug(
@@ -669,7 +669,7 @@ public class TrcPidDrive
                     // Adjusting relative target by subtracting current robot pose from the absolute target pose.
                     // This will eliminate cumulative error.
                     //
-                    TrcPose2D relativePose = newAbsTargetPose.relativeTo(driveBase.getFieldPosition());
+                    TrcPose2d relativePose = newAbsTargetPose.relativeTo(driveBase.getFieldPosition());
                     xTarget = relativePose.x;
                     yTarget = relativePose.y;
                 }
@@ -901,8 +901,8 @@ public class TrcPidDrive
         {
             this.owner = owner;
 
-            TrcPose2D newTargetPose = new TrcPose2D(absX, absY, absHeading);
-            TrcPose2D currRobotPose = driveBase.getFieldPosition();
+            TrcPose2d newTargetPose = new TrcPose2d(absX, absY, absHeading);
+            TrcPose2d currRobotPose = driveBase.getFieldPosition();
             //
             // RelativeTo will calculate delta X and delta Y between the target and current positions relative to the
             // field coordinates and it will rotate the (deltaX, deltaY) vector to the robot's heading, essentially
@@ -912,7 +912,7 @@ public class TrcPidDrive
             // heading or else we will incorporate the heading error into the deltaX and deltaY calculation.
             //
             currRobotPose.angle = absHeading;
-            TrcPose2D relativePose = newTargetPose.relativeTo(currRobotPose);
+            TrcPose2d relativePose = newTargetPose.relativeTo(currRobotPose);
             double turnTarget = turnPidCtrl.hasAbsoluteSetPoint()?
                     newTargetPose.angle : newTargetPose.angle - currRobotPose.angle;
 
@@ -1027,7 +1027,7 @@ public class TrcPidDrive
      *                specified, it should be set to zero.
      */
     public void setAbsoluteTarget(
-        String owner, TrcPose2D targetPose, boolean holdTarget, TrcEvent event, double timeout)
+        String owner, TrcPose2d targetPose, boolean holdTarget, TrcEvent event, double timeout)
     {
         setAbsoluteTarget(owner, targetPose.x, targetPose.y, targetPose.angle, holdTarget, event, timeout);
     }   //setAbsoluteTarget
@@ -1042,7 +1042,7 @@ public class TrcPidDrive
      *                timeout, the operation will be canceled and the event will be signaled. If no timeout is
      *                specified, it should be set to zero.
      */
-    public void setAbsoluteTarget(TrcPose2D targetPose, boolean holdTarget, TrcEvent event, double timeout)
+    public void setAbsoluteTarget(TrcPose2d targetPose, boolean holdTarget, TrcEvent event, double timeout)
     {
         setAbsoluteTarget(null, targetPose.x, targetPose.y, targetPose.angle, holdTarget, event, timeout);
     }   //setAbsoluteTarget
@@ -1056,7 +1056,7 @@ public class TrcPidDrive
      *                timeout, the operation will be canceled and the event will be signaled. If no timeout is
      *                specified, it should be set to zero.
      */
-    public void setAbsoluteTarget(TrcPose2D targetPose, TrcEvent event, double timeout)
+    public void setAbsoluteTarget(TrcPose2d targetPose, TrcEvent event, double timeout)
     {
         setAbsoluteTarget(null, targetPose.x, targetPose.y, targetPose.angle, false, event, timeout);
     }   //setAbsoluteTarget
@@ -1067,7 +1067,7 @@ public class TrcPidDrive
      * @param targetPose specifies the target position.
      * @param event specifies an event object to signal when done.
      */
-    public void setAbsoluteTarget(TrcPose2D targetPose, TrcEvent event)
+    public void setAbsoluteTarget(TrcPose2d targetPose, TrcEvent event)
     {
         setAbsoluteTarget(null, targetPose.x, targetPose.y, targetPose.angle, false, event, 0.0);
     }   //setAbsoluteTarget
@@ -1079,7 +1079,7 @@ public class TrcPidDrive
      * @param holdTarget specifies true for holding the target position at the end, false otherwise.
      * @param event specifies an event object to signal when done.
      */
-    public void setAbsoluteTarget(TrcPose2D targetPose, boolean holdTarget, TrcEvent event)
+    public void setAbsoluteTarget(TrcPose2d targetPose, boolean holdTarget, TrcEvent event)
     {
         setAbsoluteTarget(null, targetPose.x, targetPose.y, targetPose.angle, holdTarget, event, 0.0);
     }   //setAbsoluteTarget
@@ -1090,7 +1090,7 @@ public class TrcPidDrive
      * @param targetPose specifies the target position.
      * @param holdTarget specifies true for holding the target position at the end, false otherwise.
      */
-    public void setAbsoluteTarget(TrcPose2D targetPose, boolean holdTarget)
+    public void setAbsoluteTarget(TrcPose2d targetPose, boolean holdTarget)
     {
         setAbsoluteTarget(null, targetPose.x, targetPose.y, targetPose.angle, holdTarget, null, 0.0);
     }   //setAbsoluteTarget
@@ -1188,7 +1188,7 @@ public class TrcPidDrive
         // we do not find any error along X or Y, thereby ensuring that the X
         // and Y PID controllers are turned off during the turn.
         //
-        final TrcPose2D currentAbsPose = driveBase.getFieldPosition();
+        final TrcPose2d currentAbsPose = driveBase.getFieldPosition();
         setAbsoluteTarget(null, currentAbsPose.x, currentAbsPose.y, absHeading, false, event, timeout);
     }   //setAbsoluteHeadingTarget
 

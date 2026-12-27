@@ -27,6 +27,9 @@ import org.apache.commons.math3.geometry.euclidean.threed.RotationConvention;
 import org.apache.commons.math3.geometry.euclidean.threed.RotationOrder;
 import org.apache.commons.math3.geometry.euclidean.threed.Vector3D;
 import org.apache.commons.math3.linear.RealVector;
+import org.wpilib.math.geometry.Pose3d;
+import org.wpilib.math.geometry.Rotation3d;
+import org.wpilib.math.util.UnitConversions;
 
 import java.io.BufferedReader;
 import java.io.FileReader;
@@ -54,7 +57,7 @@ import trclib.dataprocessor.TrcUtil;
  *     axes</li>
  * </ul>
  */
-public class TrcPose3D
+public class TrcPose3d
 {
     public double x;
     public double y;
@@ -73,7 +76,7 @@ public class TrcPose3D
      * @param pitch specifies the pitch angle (rotation about the Y axis) in degrees.
      * @param yaw specifies the yaw angle (rotation about the Z axis) in degrees.
      */
-    public TrcPose3D(double x, double y, double z, double roll, double pitch, double yaw)
+    public TrcPose3d(double x, double y, double z, double roll, double pitch, double yaw)
     {
         this.x = x;
         this.y = y;
@@ -81,17 +84,17 @@ public class TrcPose3D
         this.roll = roll;
         this.pitch = pitch;
         this.yaw = yaw;
-    }   //TrcPose3D
+    }   //TrcPose3d
 
     /**
      * Constructor: Create an instance of the object.
      *
      * @param data specifies an array with 6 elements: x, y, z, roll, pitch, and yaw.
      */
-    public TrcPose3D(double[] data)
+    public TrcPose3d(double[] data)
     {
         this(data[0], data[1], data[2], data[3], data[4], data[5]);
-    }   //TrcPose3D
+    }   //TrcPose3d
 
     /**
      * Constructor: Create an instance of the object.
@@ -100,18 +103,18 @@ public class TrcPose3D
      * @param y specifies the y component of the pose.
      * @param z specifies the z component of the pose.
      */
-    public TrcPose3D(double x, double y, double z)
+    public TrcPose3d(double x, double y, double z)
     {
         this(x, y, z, 0.0, 0.0, 0.0);
-    }   //TrcPose3D
+    }   //TrcPose3d
 
     /**
      * Constructor: Create an instance of the object.
      */
-    public TrcPose3D()
+    public TrcPose3d()
     {
         this(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    }   //TrcPose3D
+    }   //TrcPose3d
 
     @Override
     public String toString()
@@ -126,9 +129,9 @@ public class TrcPose3D
      * @param path specifies resource stream name or CSV file path.
      * @param loadFromResources specifies true if path is a resource stream name,
      *                          false if it is a CSV file path.
-     * @return array of TrcPose3D poses.
+     * @return array of TrcPose3d poses.
      */
-    public static TrcPose3D[] loadPosesFromCsv(String path, boolean loadFromResources)
+    public static TrcPose3d[] loadPosesFromCsv(String path, boolean loadFromResources)
     {
         if (!path.toLowerCase(Locale.ROOT).endsWith(".csv"))
         {
@@ -137,7 +140,7 @@ public class TrcPose3D
 
         try (BufferedReader reader = new BufferedReader(openCsvReader(path, loadFromResources)))
         {
-            List<TrcPose3D> poseList = new ArrayList<>();
+            List<TrcPose3d> poseList = new ArrayList<>();
 
             // Skip the header.
             reader.readLine();
@@ -164,10 +167,10 @@ public class TrcPose3D
                 double pitch = Double.parseDouble(tokens[4].trim());
                 double yaw = Double.parseDouble(tokens[5].trim());
 
-                poseList.add(new TrcPose3D(x, y, z, roll, pitch, yaw));
+                poseList.add(new TrcPose3d(x, y, z, roll, pitch, yaw));
             }
 
-            return poseList.toArray(new TrcPose3D[0]);
+            return poseList.toArray(new TrcPose3d[0]);
         }
         catch (IOException e)
         {
@@ -184,7 +187,7 @@ public class TrcPose3D
         if (loadFromResources)
         {
             InputStream inputStream =
-                Objects.requireNonNull(TrcPose3D.class.getClassLoader()).getResourceAsStream(path);
+                Objects.requireNonNull(TrcPose3d.class.getClassLoader()).getResourceAsStream(path);
 
             if (inputStream == null)
             {
@@ -216,7 +219,7 @@ public class TrcPose3D
             return false;
         }
 
-        TrcPose3D pose = (TrcPose3D) o;
+        TrcPose3d pose = (TrcPose3d) o;
 
         return Double.compare(pose.x, x) == 0 &&
                Double.compare(pose.y, y) == 0 &&
@@ -243,9 +246,9 @@ public class TrcPose3D
      * @return a copy of this pose.
      */
     @Override
-    public TrcPose3D clone()
+    public TrcPose3d clone()
     {
-        return new TrcPose3D(this.x, this.y, this.z, this.roll, this.pitch, this.yaw);
+        return new TrcPose3d(this.x, this.y, this.z, this.roll, this.pitch, this.yaw);
     }   //clone
 
     /**
@@ -253,7 +256,7 @@ public class TrcPose3D
      *
      * @param pose specifies the pose to copy.
      */
-    public void setAs(TrcPose3D pose)
+    public void setAs(TrcPose3d pose)
     {
         this.x = pose.x;
         this.y = pose.y;
@@ -264,14 +267,47 @@ public class TrcPose3D
     }   //setAs
 
     /**
-     * This method converts the pose to a TrcPose2D.
+     * This method converts a WPILib Pose3d to a TrcPose3d. Both use the same axes and rotation order, only the units
+     * are different.
      *
-     * @return converted TrcPose2D.
+     * @param pose specifies the WPILib pose in meters.
+     * @return converted pose in inches and degrees.
      */
-    public TrcPose2D toTrcPose2D()
+    public static TrcPose3d fromPose3d(Pose3d pose)
     {
-        return new TrcPose2D(x, y, yaw);
-    }   //toTrcPose2D
+        Rotation3d rotation = pose.getRotation();
+
+        return new TrcPose3d(
+            UnitConversions.metersToInches(pose.getX()),
+            UnitConversions.metersToInches(pose.getY()),
+            UnitConversions.metersToInches(pose.getZ()),
+            UnitConversions.radiansToDegrees(rotation.getX()),
+            UnitConversions.radiansToDegrees(rotation.getY()),
+            UnitConversions.radiansToDegrees(rotation.getZ()));
+    }   //fromPose3d
+
+    /**
+     * This method converts the pose to a WPILib Pose3d. Both use the same axes and rotation order, only the units are
+     * different.
+     *
+     * @return converted WPILib pose in meters.
+     */
+    public Pose3d toPose3d()
+    {
+        return new Pose3d(
+            UnitConversions.inchesToMeters(x), UnitConversions.inchesToMeters(y), UnitConversions.inchesToMeters(z),
+            Rotation3d.fromDegrees(roll, pitch, yaw));
+    }   //toPose3d
+
+    /**
+     * This method converts the pose to a TrcPose2d.
+     *
+     * @return converted TrcPose2d.
+     */
+    public TrcPose2d toTrcPose2d()
+    {
+        return new TrcPose2d(x, y, yaw);
+    }   //toTrcPose2d
 
     /**
      * This method returns the positional vector of this pose.
@@ -289,7 +325,7 @@ public class TrcPose3D
      * @param pose specifies the pose to calculate the distance to.
      * @return distance to specified pose.
      */
-    public double distanceTo(TrcPose3D pose)
+    public double distanceTo(TrcPose3d pose)
     {
         return toPosVector().getDistance(pose.toPosVector());
     }   //distanceTo
@@ -305,9 +341,9 @@ public class TrcPose3D
      * @param pose specifies the pose to add.
      * @return resulting pose.
      */
-    public TrcPose3D add(TrcPose3D pose)
+    public TrcPose3d add(TrcPose3d pose)
     {
-        return new TrcPose3D(this.x + pose.x, this.y + pose.y, this.z + pose.z, this.roll, this.pitch, this.yaw);
+        return new TrcPose3d(this.x + pose.x, this.y + pose.y, this.z + pose.z, this.roll, this.pitch, this.yaw);
     }   //add
 
     /**
@@ -317,9 +353,9 @@ public class TrcPose3D
      * @param pose specifies the pose to subtract.
      * @return resulting pose.
      */
-    public TrcPose3D subtract(TrcPose3D pose)
+    public TrcPose3d subtract(TrcPose3d pose)
     {
-        return new TrcPose3D(this.x - pose.x, this.y - pose.y, this.z - pose.z, this.roll, this.pitch, this.yaw);
+        return new TrcPose3d(this.x - pose.x, this.y - pose.y, this.z - pose.z, this.roll, this.pitch, this.yaw);
     }   //subtract
 
     /**
@@ -327,9 +363,9 @@ public class TrcPose3D
      *
      * @return resulting pose.
      */
-    public TrcPose3D negate()
+    public TrcPose3d negate()
     {
-        return new TrcPose3D(-this.x, -this.y, -this.z, this.roll, this.pitch, this.yaw);
+        return new TrcPose3d(-this.x, -this.y, -this.z, this.roll, this.pitch, this.yaw);
     }   //negate
 
     /**
@@ -338,9 +374,9 @@ public class TrcPose3D
      * @param factor specifies the scale factor.
      * @return resulting pose.
      */
-    public TrcPose3D scale(double factor)
+    public TrcPose3d scale(double factor)
     {
-        return new TrcPose3D(this.x * factor, this.y * factor, this.z * factor, this.roll, this.pitch, this.yaw);
+        return new TrcPose3d(this.x * factor, this.y * factor, this.z * factor, this.roll, this.pitch, this.yaw);
     }   //scale
 
     //
@@ -355,10 +391,10 @@ public class TrcPose3D
      * @param zOffset specifies the local Z offset.
      * @return resulting pose.
      */
-    public TrcPose3D translatePose(double xOffset, double yOffset, double zOffset)
+    public TrcPose3d translatePose(double xOffset, double yOffset, double zOffset)
     {
-        TrcPose3D offsetPose = new TrcPose3D(xOffset, yOffset, zOffset);
-        TrcPose3D rotatedOffset = offsetPose.rotate(this.roll, this.pitch, this.yaw);
+        TrcPose3d offsetPose = new TrcPose3d(xOffset, yOffset, zOffset);
+        TrcPose3d rotatedOffset = offsetPose.rotate(this.roll, this.pitch, this.yaw);
 
         return add(rotatedOffset);
     }   //translatePose
@@ -372,13 +408,13 @@ public class TrcPose3D
      * @param yaw specifies the counter-clockwise rotation angle around the Z-axis in degrees.
      * @return a new pose with the rotated positional coordinate and unchanged orientation.
      */
-    public TrcPose3D rotate(double roll, double pitch, double yaw)
+    public TrcPose3d rotate(double roll, double pitch, double yaw)
     {
         Rotation rotation = getRotation(roll, pitch, yaw);
         Vector3D position = new Vector3D(x, y, z);
         Vector3D rotatedPosition = rotation.applyTo(position);
 
-        return new TrcPose3D(
+        return new TrcPose3d(
             rotatedPosition.getX(), rotatedPosition.getY(), rotatedPosition.getZ(), this.roll, this.pitch, this.yaw);
     }   //rotate
 
@@ -391,12 +427,12 @@ public class TrcPose3D
      * @param yaw specifies the counter-clockwise rotation angle around the Z-axis in degrees.
      * @return a new pose with the rotated positional coordinate and orientation.
      */
-    public TrcPose3D rotatePose(double roll, double pitch, double yaw)
+    public TrcPose3d rotatePose(double roll, double pitch, double yaw)
     {
         Rotation rotation = getRotation(roll, pitch, yaw);
         Vector3D position = new Vector3D(x, y, z);
         Vector3D rotatedPosition = rotation.applyTo(position);
-        TrcPose3D rotatedPose = new TrcPose3D(
+        TrcPose3d rotatedPose = new TrcPose3d(
             rotatedPosition.getX(), rotatedPosition.getY(), rotatedPosition.getZ());
 
         rotatedPose.setOrientation(rotation.applyTo(getRotation()));
@@ -411,10 +447,10 @@ public class TrcPose3D
      * @param relativePose specifies the relative pose.
      * @return resulting global pose.
      */
-    public TrcPose3D addRelativePose(TrcPose3D relativePose)
+    public TrcPose3d addRelativePose(TrcPose3d relativePose)
     {
-        TrcPose3D rotatedRelativePose = relativePose.rotate(this.roll, this.pitch, this.yaw);
-        TrcPose3D finalPose = add(rotatedRelativePose);
+        TrcPose3d rotatedRelativePose = relativePose.rotate(this.roll, this.pitch, this.yaw);
+        TrcPose3d finalPose = add(rotatedRelativePose);
         Rotation currentRotation = getRotation();
         Rotation relativeRotation = relativePose.getRotation();
         /*
@@ -438,7 +474,7 @@ public class TrcPose3D
      * @param transformAngle specifies whether orientation should also be transformed.
      * @return this pose expressed relative to the reference pose.
      */
-    public TrcPose3D relativeTo(TrcPose3D pose, boolean transformAngle)
+    public TrcPose3d relativeTo(TrcPose3d pose, boolean transformAngle)
     {
         double deltaX = x - pose.x;
         double deltaY = y - pose.y;
@@ -446,7 +482,7 @@ public class TrcPose3D
         Rotation referenceInverse = pose.getRotation().revert();
         Vector3D delta = new Vector3D(deltaX, deltaY, deltaZ);
         Vector3D local = referenceInverse.applyTo(delta);
-        TrcPose3D relativePose = new TrcPose3D(local.getX(), local.getY(), local.getZ());
+        TrcPose3d relativePose = new TrcPose3d(local.getX(), local.getY(), local.getZ());
 
         if (transformAngle)
         {
@@ -477,7 +513,7 @@ public class TrcPose3D
      * @param pose specifies the reference pose.
      * @return this pose expressed in the reference pose's coordinate frame.
      */
-    public TrcPose3D relativeTo(TrcPose3D pose)
+    public TrcPose3d relativeTo(TrcPose3d pose)
     {
         return relativeTo(pose, true);
     }   //relativeTo
@@ -487,12 +523,12 @@ public class TrcPose3D
      *
      * @return inverted pose.
      */
-    public TrcPose3D inverse()
+    public TrcPose3d inverse()
     {
         Rotation inverseRotation = getRotation().revert();
         Vector3D position = new Vector3D(x, y, z);
         Vector3D inversePosition = inverseRotation.applyTo(position).negate();
-        TrcPose3D inversePose = new TrcPose3D(inversePosition.getX(), inversePosition.getY(), inversePosition.getZ());
+        TrcPose3d inversePose = new TrcPose3d(inversePosition.getX(), inversePosition.getY(), inversePosition.getZ());
         inversePose.setOrientation(inverseRotation);
 
         return inversePose;
@@ -542,4 +578,4 @@ public class TrcPose3D
         pitch = Math.toDegrees(angles[1]);
         yaw = Math.toDegrees(angles[0]);
     }   //setOrientation
-}   //class TrcPose3D
+}   //class TrcPose3d

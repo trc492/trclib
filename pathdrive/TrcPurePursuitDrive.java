@@ -126,10 +126,10 @@ public class TrcPurePursuitDrive
     private TrcEvent onFinishedEvent;
     private double timedOutTime;
     private int pathIndex;
-    private TrcPose2D referencePose;
+    private TrcPose2d referencePose;
     // Pose of the point the robot is following on the path, relative to referencePose; null if not following a path.
-    private TrcPose2D followingPointPose = null;
-    private TrcPose2D relTargetPose;
+    private TrcPose2d followingPointPose = null;
+    private TrcPose2d relTargetPose;
     private boolean fastModeEnabled = true;
     private Double targetVelocity = null;
     private boolean nearStartPath = false;
@@ -564,9 +564,9 @@ public class TrcPurePursuitDrive
      *
      * @return field position of the last waypoint in the path.
      */
-    public TrcPose2D getTargetFieldPosition()
+    public TrcPose2d getTargetFieldPosition()
     {
-        TrcPose2D targetFieldPose = null;
+        TrcPose2d targetFieldPose = null;
 
         if (referencePose != null && path != null && path.getSize() > 0)
         {
@@ -583,7 +583,7 @@ public class TrcPurePursuitDrive
      *
      * @return field position of the following point, null if not following a path.
      */
-    public synchronized TrcPose2D getFollowingPointFieldPosition()
+    public synchronized TrcPose2d getFollowingPointFieldPosition()
     {
         return followingPointPose != null && referencePose != null?
             referencePose.addRelativePose(followingPointPose): null;
@@ -995,11 +995,11 @@ public class TrcPurePursuitDrive
      */
     public void start(
         String owner, TrcEvent event, double timeout, boolean incrementalPath, Double maxVel, Double maxAccel,
-        Double maxDecel, TrcEvent.Callback  waypointCallback, TrcPose2D... poses)
+        Double maxDecel, TrcEvent.Callback  waypointCallback, TrcPose2d... poses)
     {
         TrcPathBuilder pathBuilder = new TrcPathBuilder(driveBase.getFieldPosition(), incrementalPath);
 
-        for (TrcPose2D pose: poses)
+        for (TrcPose2d pose: poses)
         {
             pathBuilder.append(pose);
         }
@@ -1022,7 +1022,7 @@ public class TrcPurePursuitDrive
      */
     public void start(
         TrcEvent event, double timeout, boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel,
-        TrcEvent.Callback  waypointCallback, TrcPose2D... poses)
+        TrcEvent.Callback  waypointCallback, TrcPose2d... poses)
     {
         start(null, event, timeout, incrementalPath, maxVel, maxAccel, maxDecel, waypointCallback, poses);
     }   //start
@@ -1047,7 +1047,7 @@ public class TrcPurePursuitDrive
         TrcEvent.Callback  waypointCallback, String path, boolean loadFromResources)
     {
         start(null, event, timeout, incrementalPath, maxVel, maxAccel, maxDecel, waypointCallback,
-              TrcPose2D.loadPosesFromCsv(path, loadFromResources));
+              TrcPose2d.loadPosesFromCsv(path, loadFromResources));
     }   //start
 
     /**
@@ -1064,7 +1064,7 @@ public class TrcPurePursuitDrive
      */
     public void start(
         TrcEvent event, boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel,
-        TrcEvent.Callback  waypointCallback, TrcPose2D... poses)
+        TrcEvent.Callback  waypointCallback, TrcPose2d... poses)
     {
         start(null, event, 0.0, incrementalPath, maxVel, maxAccel, maxDecel, waypointCallback, poses);
     }   //start
@@ -1082,7 +1082,7 @@ public class TrcPurePursuitDrive
      */
     public void start(
         boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel,
-        TrcEvent.Callback  waypointCallback, TrcPose2D... poses)
+        TrcEvent.Callback  waypointCallback, TrcPose2d... poses)
     {
         start(null, null, 0.0, incrementalPath, maxVel, maxAccel, maxDecel, waypointCallback, poses);
     }   //start
@@ -1100,7 +1100,7 @@ public class TrcPurePursuitDrive
      */
     public void start(
         String owner, TrcEvent event, double timeout, boolean incrementalPath, TrcEvent.Callback waypointCallback,
-        TrcPose2D... poses)
+        TrcPose2d... poses)
     {
         start(owner, event, timeout, incrementalPath, maxVelocity, maxAcceleration, maxDeceleration, waypointCallback,
               poses);
@@ -1118,7 +1118,7 @@ public class TrcPurePursuitDrive
      */
     public void start(
         TrcEvent event, double timeout, boolean incrementalPath, TrcEvent.Callback waypointCallback,
-        TrcPose2D... poses)
+        TrcPose2d... poses)
     {
         start(null, event, timeout, incrementalPath, maxVelocity, maxAcceleration, maxDeceleration, waypointCallback,
               poses);
@@ -1134,7 +1134,7 @@ public class TrcPurePursuitDrive
      * @param poses specifies an array of waypoint poses in the drive path.
      */
     public void start(
-        TrcEvent event, boolean incrementalPath, TrcEvent.Callback  waypointCallback, TrcPose2D... poses)
+        TrcEvent event, boolean incrementalPath, TrcEvent.Callback  waypointCallback, TrcPose2d... poses)
     {
         start(null, event, 0.0, incrementalPath, maxVelocity, maxAcceleration, maxDeceleration, waypointCallback,
               poses);
@@ -1148,7 +1148,7 @@ public class TrcPurePursuitDrive
      * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
      * @param poses specifies an array of waypoint poses in the drive path.
      */
-    public void start(boolean incrementalPath, TrcEvent.Callback  waypointCallback, TrcPose2D... poses)
+    public void start(boolean incrementalPath, TrcEvent.Callback  waypointCallback, TrcPose2d... poses)
     {
         start(null, null, 0.0, incrementalPath, maxVelocity, maxAcceleration, maxDeceleration, waypointCallback,
               poses);
@@ -1238,8 +1238,8 @@ public class TrcPurePursuitDrive
     {
         if (path != null)
         {
-            TrcPose2D absRobotPose = driveBase.getFieldPosition();
-            TrcPose2D relRobotPose = absRobotPose.relativeTo(referencePose, true);
+            TrcPose2d absRobotPose = driveBase.getFieldPosition();
+            TrcPose2d relRobotPose = absRobotPose.relativeTo(referencePose, true);
             TrcWaypoint targetPoint = getFollowingPoint(relRobotPose);
             followingPointPose = targetPoint.pose;
             TrcWaypoint segmentStart = path.getWaypoint(pathIndex - 1);
@@ -1369,10 +1369,10 @@ public class TrcPurePursuitDrive
      * @param segmentEnd specifies the end waypoint of the current path segment.
      * @return next relative target pose.
      */
-    private TrcPose2D getRelativeTargetPose(
-        TrcPose2D relRobotPose, TrcWaypoint lookaheadPoint, TrcWaypoint segmentStart, TrcWaypoint segmentEnd)
+    private TrcPose2d getRelativeTargetPose(
+        TrcPose2d relRobotPose, TrcWaypoint lookaheadPoint, TrcWaypoint segmentStart, TrcWaypoint segmentEnd)
     {
-        TrcPose2D targetPose;
+        TrcPose2d targetPose;
         double targetHeading;
         targetPose = lookaheadPoint.pose.relativeTo(relRobotPose, true);
         if (targetHeadingOffset != null)
@@ -1420,9 +1420,9 @@ public class TrcPurePursuitDrive
      * @param segmentEnd specifies the end waypoint of the current path segment.
      * @return next target velocity.
      */
-    private double getTargetVelocity(TrcPose2D relRobotPose, TrcWaypoint segmentStart, TrcWaypoint segmentEnd)
+    private double getTargetVelocity(TrcPose2d relRobotPose, TrcWaypoint segmentStart, TrcWaypoint segmentEnd)
     {
-        TrcPose2D projectedPoseOnSegment = orthogonalProjectedPointOnLine(
+        TrcPose2d projectedPoseOnSegment = orthogonalProjectedPointOnLine(
             segmentStart.pose, segmentEnd.pose, relRobotPose);
         double segmentLen = segmentStart.distanceTo(segmentEnd);
         double distToStart = projectedPoseOnSegment.distanceTo(segmentStart.pose);
@@ -1516,7 +1516,7 @@ public class TrcPurePursuitDrive
      * @param point specifies the point to be projected onto the line segment.
      * @return projected point.
      */
-    private TrcPose2D orthogonalProjectedPointOnLine(TrcPose2D lineStart, TrcPose2D lineEnd, TrcPose2D point)
+    private TrcPose2d orthogonalProjectedPointOnLine(TrcPose2d lineStart, TrcPose2d lineEnd, TrcPose2d point)
     {
         double deltaX = lineEnd.x - lineStart.x;
         if (deltaX != 0.0)
@@ -1524,11 +1524,11 @@ public class TrcPurePursuitDrive
             double m = (lineEnd.y - lineStart.y)/deltaX;
             double b = lineStart.y - m*lineStart.x;
             double den = 1.0 + m*m;
-            return new TrcPose2D((point.x + m*(point.y - b))/den, (m*(point.x + m*point.y) + b)/den, point.angle);
+            return new TrcPose2d((point.x + m*(point.y - b))/den, (m*(point.x + m*point.y) + b)/den, point.angle);
         }
         else
         {
-            return new TrcPose2D(lineStart.x, point.y, point.angle);
+            return new TrcPose2d(lineStart.x, point.y, point.angle);
         }
     }   //orthogonalProjectedPointOnLine
 
@@ -1570,7 +1570,7 @@ public class TrcPurePursuitDrive
      * @param robotPose specifies the robot's position, set to null for holonomic drivebase.
      * @return weighted interpolated waypoint.
      */
-    private TrcWaypoint interpolate(TrcWaypoint point1, TrcWaypoint point2, double weight, TrcPose2D robotPose)
+    private TrcWaypoint interpolate(TrcWaypoint point1, TrcWaypoint point2, double weight, TrcPose2d robotPose)
     {
         double timestep = interpolate(point1.timeStep, point2.timeStep, weight);
         double x = interpolate(point1.pose.x, point2.pose.x, weight);
@@ -1611,12 +1611,12 @@ public class TrcPurePursuitDrive
 //            // TODO: This is wrong, fix it.
 //            // For non-holonomic drivebase, maintain the robot heading pointing to the end-waypoint unless the
 //            // end-waypoint is within the robot's lookahead circle.
-//            TrcPose2D endpointPose = point2.pose.clone();
+//            TrcPose2d endpointPose = point2.pose.clone();
 //            endpointPose.angle = point1.pose.angle;
 //            heading = point1.pose.angle + endpointPose.relativeTo(robotPose).angle;
 //        }
 
-        return new TrcWaypoint(timestep, new TrcPose2D(x, y, heading), position, velocity, acceleration, jerk);
+        return new TrcWaypoint(timestep, new TrcPose2d(x, y, heading), position, velocity, acceleration, jerk);
     }   //interpolate
 
     /**
@@ -1630,7 +1630,7 @@ public class TrcPurePursuitDrive
      * @return calculated waypoint.
      */
     private TrcWaypoint getFollowingPointOnSegment(
-        TrcWaypoint startWaypoint, TrcWaypoint endWaypoint, TrcPose2D robotPose)
+        TrcWaypoint startWaypoint, TrcWaypoint endWaypoint, TrcPose2d robotPose)
     {
         // Find intersection of path segment with the lookahead circle of the robot.
         RealVector startVector = startWaypoint.getPositionPose().toPosVector();
@@ -1695,7 +1695,7 @@ public class TrcPurePursuitDrive
      * @param robotPose specifies the robot's location.
      * @return next target point for the robot to follow.
      */
-    private TrcWaypoint getFollowingPoint(TrcPose2D robotPose)
+    private TrcWaypoint getFollowingPoint(TrcPose2d robotPose)
     {
 //        TrcWaypoint lastWaypoint = path.getLastWaypoint();
 //        if (robotPose.distanceTo(lastWaypoint.pose) < lookaheadRadius)

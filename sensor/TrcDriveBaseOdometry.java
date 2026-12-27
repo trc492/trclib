@@ -22,7 +22,7 @@
 
 package trclib.sensor;
 
-import trclib.pathdrive.TrcPose2D;
+import trclib.pathdrive.TrcPose2d;
 
 /**
  * This interface specifies a common implementation of a DriveBase Odometry device that keeps track of the localization
@@ -46,20 +46,20 @@ public interface TrcDriveBaseOdometry
      *
      * @return DriveBase position.
      */
-    TrcPose2D getPosition();
+    TrcPose2d getPosition();
 
     /**
      * This method sets the DriveBase position.
      *
      * @param pose specifies the DriveBase position.
      */
-    void setPosition(TrcPose2D pose);
+    void setPosition(TrcPose2d pose);
 
     /**
      * This method returns the DriveBase velocity.
      *
      * @return DriveBase velocity.
      */
-    TrcPose2D getVelocity();
+    TrcPose2d getVelocity();
 
 }   //interface TrcDriveBaseOdometry

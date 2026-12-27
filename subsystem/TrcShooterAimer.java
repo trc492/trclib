@@ -28,7 +28,7 @@ import java.util.function.Supplier;
 import trclib.dataprocessor.TrcLookupTable;
 import trclib.dataprocessor.TrcUtil;
 import trclib.drivebase.TrcDriveBase;
-import trclib.pathdrive.TrcPose2D;
+import trclib.pathdrive.TrcPose2d;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.timer.TrcTimer;
 
@@ -59,7 +59,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
      */
     public static class VisionSample
     {
-        public final TrcPose2D camToTargetPose;
+        public final TrcPose2d camToTargetPose;
         public final double ageSec;
 
         /**
@@ -70,7 +70,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
          *        is computed by the vision source on its own clock (e.g. FtcVisionAprilTag.TargetInfo.getFrameAge),
          *        so the vision and robot clocks don't need to match.
          */
-        public VisionSample(TrcPose2D camToTargetPose, double ageSec)
+        public VisionSample(TrcPose2d camToTargetPose, double ageSec)
         {
             this.camToTargetPose = camToTargetPose;
             this.ageSec = ageSec;
@@ -93,10 +93,10 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
      */
     public static class Params
     {
-        private TrcPose2D shooterPoseOnRobot = new TrcPose2D(0.0, 0.0, 0.0);
-        private TrcPose2D camPoseOnTurret = null;
-        private Supplier<TrcPose2D> robotFieldPoseSupplier = null;
-        private Supplier<TrcPose2D> targetFieldPoseSupplier = null;
+        private TrcPose2d shooterPoseOnRobot = new TrcPose2d(0.0, 0.0, 0.0);
+        private TrcPose2d camPoseOnTurret = null;
+        private Supplier<TrcPose2d> robotFieldPoseSupplier = null;
+        private Supplier<TrcPose2d> targetFieldPoseSupplier = null;
         private Supplier<VisionSample> visionSampleSupplier = null;
         private BooleanSupplier useVisionSupplier = null;
         private TrcLookupTable shootTable = null;
@@ -139,7 +139,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
          * @param shooterPoseOnRobot specifies the shooter pose relative to the robot center in inches.
          * @return this object for chaining.
          */
-        public Params setShooterPoseOnRobot(TrcPose2D shooterPoseOnRobot)
+        public Params setShooterPoseOnRobot(TrcPose2d shooterPoseOnRobot)
         {
             this.shooterPoseOnRobot = shooterPoseOnRobot;
             return this;
@@ -152,7 +152,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
          * @param camPoseOnTurret specifies the camera pose relative to the turret center in inches, at turret angle 0.
          * @return this object for chaining.
          */
-        public Params setCameraPoseOnTurret(TrcPose2D camPoseOnTurret)
+        public Params setCameraPoseOnTurret(TrcPose2d camPoseOnTurret)
         {
             this.camPoseOnTurret = camPoseOnTurret;
             return this;
@@ -167,7 +167,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
          * @return this object for chaining.
          */
         public Params setOdometryTarget(
-            Supplier<TrcPose2D> robotFieldPoseSupplier, Supplier<TrcPose2D> targetFieldPoseSupplier)
+            Supplier<TrcPose2d> robotFieldPoseSupplier, Supplier<TrcPose2d> targetFieldPoseSupplier)
         {
             this.robotFieldPoseSupplier = robotFieldPoseSupplier;
             this.targetFieldPoseSupplier = targetFieldPoseSupplier;
@@ -382,7 +382,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
     {
         TrcShooter.AimInfo aimInfo = null;
 
-        TrcPose2D targetPose = getShooterToTargetPose(
+        TrcPose2d targetPose = getShooterToTargetPose(
             params.visionSampleSupplier != null &&
             (params.useVisionSupplier == null || params.useVisionSupplier.getAsBoolean()));
         if (targetPose != null && !isPositionValid(targetPose))
@@ -451,9 +451,9 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
      * @param useVision specifies true to use vision, false to use odometry.
      * @return target pose relative to the shooter, null if there is no target.
      */
-    public TrcPose2D getShooterToTargetPose(boolean useVision)
+    public TrcPose2d getShooterToTargetPose(boolean useVision)
     {
-        TrcPose2D targetPose = null;
+        TrcPose2d targetPose = null;
 
         if (useVision && params.visionSampleSupplier != null && params.camPoseOnTurret != null &&
             shooter.getPanMotor() != null)
@@ -468,7 +468,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
                 // its velocity.
                 double latency = TrcUtil.clipRange(visionSample.ageSec, 0.0, MAX_VISION_LATENCY);
                 double panAtFrame = shooter.getPanAngle() - shooter.getPanVelocity()*latency;
-                TrcPose2D turretHeading = new TrcPose2D(0.0, 0.0, panAtFrame);
+                TrcPose2d turretHeading = new TrcPose2d(0.0, 0.0, panAtFrame);
                 targetPose = turretHeading.addRelativePose(params.camPoseOnTurret)
                     .addRelativePose(visionSample.camToTargetPose);
                 tracer.traceDebug(
@@ -479,12 +479,12 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
 
         if (targetPose == null && params.robotFieldPoseSupplier != null && params.targetFieldPoseSupplier != null)
         {
-            TrcPose2D targetFieldPose = params.targetFieldPoseSupplier.get();
+            TrcPose2d targetFieldPose = params.targetFieldPoseSupplier.get();
 
             if (targetFieldPose != null)
             {
-                TrcPose2D robotFieldPose = params.robotFieldPoseSupplier.get();
-                TrcPose2D shooterFieldPose = robotFieldPose.addRelativePose(params.shooterPoseOnRobot);
+                TrcPose2d robotFieldPose = params.robotFieldPoseSupplier.get();
+                TrcPose2d shooterFieldPose = robotFieldPose.addRelativePose(params.shooterPoseOnRobot);
                 targetPose = targetFieldPose.relativeTo(shooterFieldPose);
                 tracer.traceDebug(
                     instanceName, "Odometry: robotPose=%s, shooterPose=%s, targetFieldPose=%s, targetPose=%s",
@@ -559,10 +559,10 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
      * @param turretAngle specifies the turret angle in degrees.
      * @return camera pose relative to the robot center.
      */
-    public TrcPose2D getRobotToCamPose(double turretAngle)
+    public TrcPose2d getRobotToCamPose(double turretAngle)
     {
-        TrcPose2D turretPoseOnRobot =
-            new TrcPose2D(params.shooterPoseOnRobot.x, params.shooterPoseOnRobot.y, turretAngle);
+        TrcPose2d turretPoseOnRobot =
+            new TrcPose2d(params.shooterPoseOnRobot.x, params.shooterPoseOnRobot.y, turretAngle);
         return params.camPoseOnTurret != null?
             turretPoseOnRobot.addRelativePose(params.camPoseOnTurret): turretPoseOnRobot;
     }   //getRobotToCamPose
@@ -575,16 +575,16 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
      * @param camFieldPose specifies the camera field pose from vision.
      * @return robot field pose, null if camFieldPose is null.
      */
-    public TrcPose2D adjustRobotFieldPosition(TrcPose2D camFieldPose)
+    public TrcPose2d adjustRobotFieldPosition(TrcPose2d camFieldPose)
     {
-        TrcPose2D robotFieldPose = null;
+        TrcPose2d robotFieldPose = null;
 
         if (camFieldPose != null)
         {
             Double panAngle = shooter.getPanAngle();
             // No pan motor means the camera faces forward.
             double turretAngle = panAngle != null? panAngle: 0.0;
-            TrcPose2D camPoseOnRobot = getRobotToCamPose(turretAngle);
+            TrcPose2d camPoseOnRobot = getRobotToCamPose(turretAngle);
 
             robotFieldPose = camFieldPose.addRelativePose(camPoseOnRobot.inverse());
             tracer.traceDebug(
@@ -601,7 +601,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
      * @param targetPose specifies the target pose relative to the shooter, must have valid X and Y.
      * @return shooting table entry.
      */
-    private TrcLookupTable.Entry lookupShootParams(TrcPose2D targetPose)
+    private TrcLookupTable.Entry lookupShootParams(TrcPose2d targetPose)
     {
         return params.shootTable.get(
             Math.hypot(targetPose.x, targetPose.y),
@@ -615,7 +615,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
      * @param targetPose specifies the target pose relative to the shooter.
      * @return target info for the target pose.
      */
-    private TrcShooter.TargetInfo getTargetInfo(TrcPose2D targetPose)
+    private TrcShooter.TargetInfo getTargetInfo(TrcPose2d targetPose)
     {
         TrcLookupTable.Entry shootParams = isPositionValid(targetPose)? lookupShootParams(targetPose): null;
 
@@ -638,7 +638,7 @@ public class TrcShooterAimer implements TrcShooter.AimInfoSource
      * @param pose specifies the pose to check.
      * @return true if X and Y are valid numbers, false otherwise.
      */
-    private static boolean isPositionValid(TrcPose2D pose)
+    private static boolean isPositionValid(TrcPose2d pose)
     {
         return !Double.isNaN(pose.x) && !Double.isInfinite(pose.x) && !Double.isNaN(pose.y) &&
                !Double.isInfinite(pose.y);

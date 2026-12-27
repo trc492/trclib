@@ -29,7 +29,7 @@ import java.util.function.Supplier;
 
 import trclib.dataprocessor.TrcUtil;
 import trclib.drivebase.TrcDriveBase;
-import trclib.pathdrive.TrcPose2D;
+import trclib.pathdrive.TrcPose2d;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcRobot;
 import trclib.robotcore.TrcTaskMgr;
@@ -88,7 +88,7 @@ public class TrcVisionLocalizer
     public static class VisionPose
     {
         public final String id;
-        public final TrcPose2D pose;
+        public final TrcPose2d pose;
         public final double ageSec;
 
         /**
@@ -101,7 +101,7 @@ public class TrcVisionLocalizer
          *        is computed by the vision source on its own clock (e.g. FtcVisionAprilTag.TargetInfo.getFrameAge),
          *        so the vision and robot clocks don't need to match.
          */
-        public VisionPose(String id, TrcPose2D pose, double ageSec)
+        public VisionPose(String id, TrcPose2d pose, double ageSec)
         {
             this.id = id;
             this.pose = pose;
@@ -245,7 +245,7 @@ public class TrcVisionLocalizer
     private static class TimedPose
     {
         final double timestamp;
-        final TrcPose2D pose;
+        final TrcPose2d pose;
 
         /**
          * Constructor: Creates an instance of the object.
@@ -253,7 +253,7 @@ public class TrcVisionLocalizer
          * @param timestamp specifies the timestamp in seconds.
          * @param pose specifies the robot pose.
          */
-        TimedPose(double timestamp, TrcPose2D pose)
+        TimedPose(double timestamp, TrcPose2d pose)
         {
             this.timestamp = timestamp;
             this.pose = pose;
@@ -271,12 +271,12 @@ public class TrcVisionLocalizer
     private boolean localizePositionOnly = false;
     private boolean faultRelocalize = false;
     private int faultCount = 0;
-    private volatile Function<TrcPose2D, TrcPose2D> robotPoseConverter = null;
+    private volatile Function<TrcPose2d, TrcPose2d> robotPoseConverter = null;
     private volatile BooleanSupplier cameraStillSupplier = null;
     private double nextPendingTraceTime = 0.0;
     private boolean taskRan = false;
     private boolean localizedSinceSet = false;
-    private TrcPose2D stableAnchorPose = null;
+    private TrcPose2d stableAnchorPose = null;
     private double stableAnchorTime = 0.0;
     private double lastCandidateTime = 0.0;
 
@@ -368,7 +368,7 @@ public class TrcVisionLocalizer
      * @param robotPoseConverter specifies the method to convert the vision pose to the robot field pose, which
      *        returns null if it can't, null to use the vision pose as is.
      */
-    public void setRobotPoseConverter(Function<TrcPose2D, TrcPose2D> robotPoseConverter)
+    public void setRobotPoseConverter(Function<TrcPose2d, TrcPose2d> robotPoseConverter)
     {
         this.robotPoseConverter = robotPoseConverter;
     }   //setRobotPoseConverter
@@ -447,7 +447,7 @@ public class TrcVisionLocalizer
      *        given to getLocalizedPose.
      * @param pose specifies the current robot pose.
      */
-    public void addTimedPose(double timestamp, TrcPose2D pose)
+    public void addTimedPose(double timestamp, TrcPose2d pose)
     {
         synchronized (timedPoses)
         {
@@ -465,9 +465,9 @@ public class TrcVisionLocalizer
      * @param robotPose specifies the current robot pose.
      * @return localized robot pose.
      */
-    public TrcPose2D getLocalizedPose(double visionTimestamp, TrcPose2D visionPose, TrcPose2D robotPose)
+    public TrcPose2d getLocalizedPose(double visionTimestamp, TrcPose2d visionPose, TrcPose2d robotPose)
     {
-        TrcPose2D localizedPose = visionPose;
+        TrcPose2d localizedPose = visionPose;
 
         synchronized (timedPoses)
         {
@@ -500,7 +500,7 @@ public class TrcVisionLocalizer
             // Adjust the vision localized pose with the same amount of travel.
             if (minTimeDeltaPose != null)
             {
-                TrcPose2D deltaPose = robotPose.relativeTo(minTimeDeltaPose.pose);
+                TrcPose2d deltaPose = robotPose.relativeTo(minTimeDeltaPose.pose);
                 localizedPose = visionPose.addRelativePose(deltaPose);
             }
         }
@@ -515,7 +515,7 @@ public class TrcVisionLocalizer
      */
     private boolean localizeRobot()
     {
-        TrcPose2D robotPose = driveBase.getFieldPosition();
+        TrcPose2d robotPose = driveBase.getFieldPosition();
         double currTimestampSec = TrcTimer.getNanoTime()/1_000_000_000.0;
         addTimedPose(currTimestampSec, robotPose);
         // Check every loop so a camera still check that tracks a time window sees every loop.
@@ -538,20 +538,20 @@ public class TrcVisionLocalizer
             visionPose = null;
         }
 
-        TrcPose2D visionRobotPose = null;
+        TrcPose2d visionRobotPose = null;
         boolean stable = true;
         if (visionPose != null)
         {
             // Convert to the robot field pose at frame time first, then advance it by the odometry travel since the
             // frame. The travel is in the robot frame, so it must be applied to the robot pose, not a camera pose.
-            Function<TrcPose2D, TrcPose2D> converter = robotPoseConverter;
+            Function<TrcPose2d, TrcPose2d> converter = robotPoseConverter;
             visionRobotPose = converter != null? converter.apply(visionPose.pose): visionPose.pose;
         }
 
         if (visionRobotPose != null)
         {
-            TrcPose2D robotVel = driveBase.getRobotVelocity();
-            TrcPose2D localizedPose =
+            TrcPose2d robotVel = driveBase.getRobotVelocity();
+            TrcPose2d localizedPose =
                 Math.hypot(robotVel.x, robotVel.y) > STILL_VELOCITY || Math.abs(robotVel.angle) > STILL_TURN_RATE?
                     getLocalizedPose(currTimestampSec - visionPose.ageSec, visionRobotPose, robotPose):
                     visionRobotPose;
@@ -598,7 +598,7 @@ public class TrcVisionLocalizer
      * @param currTime specifies the current time in seconds.
      * @return true if the pose is stable, false otherwise.
      */
-    private boolean isPoseStable(TrcPose2D pose, double currTime)
+    private boolean isPoseStable(TrcPose2d pose, double currTime)
     {
         if (stableAnchorPose == null || currTime - lastCandidateTime > params.stableTime ||
             Math.hypot(pose.x - stableAnchorPose.x, pose.y - stableAnchorPose.y) > params.stablePosTolerance ||

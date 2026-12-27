@@ -31,7 +31,7 @@ import trclib.controller.TrcPidController;
 import trclib.dataprocessor.TrcUtil;
 import trclib.drivebase.TrcDriveBase;
 import trclib.motor.TrcMotor;
-import trclib.pathdrive.TrcPose2D;
+import trclib.pathdrive.TrcPose2d;
 import trclib.robotcore.TrcBufferLogger;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
@@ -118,11 +118,11 @@ public class TrcShooter implements TrcExclusiveSubsystem
 
     public static class TargetInfo
     {
-        public TrcPose2D targetPose;
+        public TrcPose2d targetPose;
         public AimInfo aimInfo;
         public double tof;
 
-        public TargetInfo(TrcPose2D targetPose, AimInfo aimInfo, double tof)
+        public TargetInfo(TrcPose2d targetPose, AimInfo aimInfo, double tof)
         {
             this.targetPose = targetPose;
             this.aimInfo = aimInfo;
@@ -138,7 +138,7 @@ public class TrcShooter implements TrcExclusiveSubsystem
 
     public interface TargetInfoSource
     {
-        TargetInfo getTargetInfo(TrcPose2D targetPose);
+        TargetInfo getTargetInfo(TrcPose2d targetPose);
     }   //interface TargetInfoSource
 
     public static class AimConvergenceState
@@ -158,7 +158,7 @@ public class TrcShooter implements TrcExclusiveSubsystem
         public double startTof = 0.0;
         public double lastTof = 0.0;
         public double lastTofError = 0.0;
-        public TrcPose2D lastCompensation = null;
+        public TrcPose2d lastCompensation = null;
         public double maxCompensationMag = 0.0;
         public double vRobotRadial = 0.0;
         public double vShooterRadial = 0.0;
@@ -844,14 +844,14 @@ public class TrcShooter implements TrcExclusiveSubsystem
         TargetInfo targetInfo, double dragCoeff, double tofErrorThreshold, int maxIterations, double shooterExitDelay)
     {
         TargetInfo compensatedInfo = targetInfo;
-        TrcPose2D robotVel = driveBase.getRobotVelocity();
+        TrcPose2d robotVel = driveBase.getRobotVelocity();
         double omegaDeg = COMPENSATE_ROBOT_ROTATION? driveBase.getTurnRate(): 0.0;
         AimConvergenceState state = new AimConvergenceState();
         state.startTof = targetInfo.tof;
         // Only compensate if robot is moving linearly or rotating
         if (Math.hypot(robotVel.x, robotVel.y) > 0.01 || Math.abs(omegaDeg) > 1.0)
         {
-            TrcPose2D origTargetPose = targetInfo.targetPose;
+            TrcPose2d origTargetPose = targetInfo.targetPose;
             double tof = targetInfo.tof;
 
             state.lastTofError = Double.NaN;
@@ -862,8 +862,8 @@ public class TrcShooter implements TrcExclusiveSubsystem
                 double dx = robotVel.x * totalTime;
                 double dy = robotVel.y * totalTime;
                 double dthetaDeg = ROTATION_COMP_GAIN * omegaDeg * totalTime;
-                TrcPose2D compensation = new TrcPose2D(-dx, -dy, -dthetaDeg);
-                TrcPose2D adjustedPose;
+                TrcPose2d compensation = new TrcPose2d(-dx, -dy, -dthetaDeg);
+                TrcPose2d adjustedPose;
 
                 // Rotate point (origX, origY) by -dtheta (counter the robot's counter-clockwise rotation)
                 double dthetaRad = -Math.toRadians(dthetaDeg);
@@ -872,7 +872,7 @@ public class TrcShooter implements TrcExclusiveSubsystem
                 double rotatedX = origTargetPose.x * cosTheta - origTargetPose.y * sinTheta;
                 double rotatedY = origTargetPose.x * sinTheta + origTargetPose.y * cosTheta;
                 // Compute motion-compensated target.
-                adjustedPose = new TrcPose2D(rotatedX - dx, rotatedY - dy, 0.0);
+                adjustedPose = new TrcPose2d(rotatedX - dx, rotatedY - dy, 0.0);
 
                 compensatedInfo = targetInfoSource.getTargetInfo(adjustedPose);
                 state.lastCompensation = compensation;

@@ -25,7 +25,7 @@ package trclib.command;
 import trclib.controller.TrcPidController;
 import trclib.drivebase.TrcDriveBase;
 import trclib.pathdrive.TrcPath;
-import trclib.pathdrive.TrcPose2D;
+import trclib.pathdrive.TrcPose2d;
 import trclib.pathdrive.TrcPurePursuitDrive;
 import trclib.robotcore.TrcCommand;
 import trclib.robotcore.TrcEvent;
@@ -52,7 +52,7 @@ public class CmdPurePursuitDrive extends TrcCommand
     private Double drivePowerLimit = null;
     private Double turnPowerLimit = null;
     private TrcPath path = null;
-    private TrcPose2D[] poses = null;
+    private TrcPose2d[] poses = null;
 
     /**
      * Constructor: Create an instance of the object.
@@ -166,7 +166,7 @@ public class CmdPurePursuitDrive extends TrcCommand
      */
     public void setPath(
         double timeout, boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel,
-        Double drivePowerLimit, Double turnPowerLimit, TrcPose2D... poses)
+        Double drivePowerLimit, Double turnPowerLimit, TrcPose2d... poses)
     {
         setPathParams(
             timeout, incrementalPath, false, maxVel, maxAccel, maxDecel, drivePowerLimit, turnPowerLimit, null, poses);
@@ -184,7 +184,7 @@ public class CmdPurePursuitDrive extends TrcCommand
      * @param poses specifies an array of waypoint poses in the drive path.
      */
     public void setPath(
-        double timeout, boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel, TrcPose2D... poses)
+        double timeout, boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel, TrcPose2d... poses)
     {
         setPathParams(timeout, incrementalPath, false, maxVel, maxAccel, maxDecel, null, null, null, poses);
     }   //setPath
@@ -211,7 +211,7 @@ public class CmdPurePursuitDrive extends TrcCommand
         // Read the file now (typically at init), so start doesn't have to.
         setPathParams(
             timeout, incrementalPath, false, maxVel, maxAccel, maxDecel, drivePowerLimit, turnPowerLimit, null,
-            TrcPose2D.loadPosesFromCsv(path, loadFromResources));
+            TrcPose2d.loadPosesFromCsv(path, loadFromResources));
     }   //setPath
 
     /**
@@ -225,7 +225,7 @@ public class CmdPurePursuitDrive extends TrcCommand
      * @param poses specifies an array of waypoint poses in the drive path.
      */
     public void setPath(
-        boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel, TrcPose2D... poses)
+        boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel, TrcPose2d... poses)
     {
         setPathParams(0.0, incrementalPath, false, maxVel, maxAccel, maxDecel, null, null, null, poses);
     }   //setPath
@@ -238,7 +238,7 @@ public class CmdPurePursuitDrive extends TrcCommand
      *        false if appending point is in the same reference frame as startingPose.
      * @param poses specifies an array of waypoint poses in the drive path.
      */
-    public void setPath(double timeout, boolean incrementalPath, TrcPose2D... poses)
+    public void setPath(double timeout, boolean incrementalPath, TrcPose2d... poses)
     {
         setPathParams(timeout, incrementalPath, true, null, null, null, null, null, null, poses);
     }   //setPath
@@ -250,7 +250,7 @@ public class CmdPurePursuitDrive extends TrcCommand
      *        false if appending point is in the same reference frame as startingPose.
      * @param poses specifies an array of waypoint poses in the drive path.
      */
-    public void setPath(boolean incrementalPath, TrcPose2D... poses)
+    public void setPath(boolean incrementalPath, TrcPose2d... poses)
     {
         setPathParams(0.0, incrementalPath, true, null, null, null, null, null, null, poses);
     }   //setPath
@@ -273,7 +273,7 @@ public class CmdPurePursuitDrive extends TrcCommand
      */
     private void setPathParams(
         double timeout, boolean incrementalPath, boolean useDefaultProfile, Double maxVel, Double maxAccel,
-        Double maxDecel, Double drivePowerLimit, Double turnPowerLimit, TrcPath path, TrcPose2D[] poses)
+        Double maxDecel, Double drivePowerLimit, Double turnPowerLimit, TrcPath path, TrcPose2d[] poses)
     {
         this.timeout = timeout;
         this.incrementalPath = incrementalPath;

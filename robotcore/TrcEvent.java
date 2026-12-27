@@ -280,9 +280,17 @@ public class TrcEvent
         void notify(Object context, boolean canceled);
     }   //interface Callback
 
+    /**
+     * This class contains the callback events of a thread. Any thread can add or remove events in the eventList, so it
+     * is guarded by the listLock. The firingList is only used by the thread that owns this object.
+     */
     private static class CallbackEventList
     {
+        // Events waiting to be signaled or canceled.
         final ArrayList<TrcEvent> eventList = new ArrayList<>();
+        // Events signaled or canceled whose callbacks are about to be called. It is kept here to avoid creating a list
+        // on every loop.
+        final ArrayList<TrcEvent> firingList = new ArrayList<>();
         final Object listLock = new Object();
     }   //class CallbackEventList
 
@@ -456,38 +464,41 @@ public class TrcEvent
 
         if (callbackEventList != null)
         {
-            ArrayList<TrcEvent> callbackList = new ArrayList<>();
+            final ArrayList<TrcEvent> eventList = callbackEventList.eventList;
+            final ArrayList<TrcEvent> firingList = callbackEventList.firingList;
+            // A callback may call this method again. The nested call adds its events after the ones of the outer call
+            // and only handles its own.
+            final int firstIndex = firingList.size();
 
             synchronized (callbackEventList.listLock)
             {
-//                // Use a list Iterator because it is fail-fast and allows removing entries while iterating the list.
-//                Iterator<TrcEvent> listIterator = callbackEventList.iterator();
-//                while (listIterator.hasNext())
                 // Iterating the list backward so that removing an event will not affect iteration.
-                for (int i = callbackEventList.eventList.size() - 1; i >= 0; i--)
+                for (int i = eventList.size() - 1; i >= 0; i--)
                 {
-//                    TrcEvent event = listIterator.next();
-                    TrcEvent event = callbackEventList.eventList.get(i);
+                    TrcEvent event = eventList.get(i);
                     if (event.isSignaled() || event.isCanceled())
                     {
-                        callbackList.add(event);
-//                        listIterator.remove();
-                        callbackEventList.eventList.remove(i);
+                        firingList.add(event);
+                        eventList.remove(i);
                     }
                 }
             }
 
-            for (TrcEvent event: callbackList)
+            final int endIndex = firingList.size();
+            try
             {
-                staticTracer.traceDebug(
-                    moduleName, "Doing event callback for " + event + " on thread " + thread.getName() + ".");
-                Callback callback = event.callback;
-                Object context = event.callbackContext;
-                // Clear the callback stuff before doing the callback since the callback may reuse and chain to
-                // another callback.
-                event.callback = null;
-                event.callbackContext = null;
-                callback.notify(context, event.isCanceled());
+                for (int i = firstIndex; i < endIndex; i++)
+                {
+                    firingList.get(i).fireCallback(callbackEventList, thread);
+                }
+            }
+            finally
+            {
+                // Remove the events of this call, even if a callback throws an exception.
+                for (int i = firingList.size() - 1; i >= firstIndex; i--)
+                {
+                    firingList.remove(i);
+                }
             }
         }
         else
@@ -496,5 +507,43 @@ public class TrcEvent
             TrcDbgTrace.printThreadStack();
         }
     }   //performEventCallback
+
+    /**
+     * This method calls the callback handler of an event that is signaled or canceled. The event has already been
+     * removed from the event list of the thread. It does nothing if a callback called before this one, or another
+     * thread, has removed the callback handler or set a new one in the meantime. A new callback handler puts the event
+     * back in the event list, where it waits for the next signal.
+     *
+     * @param callbackEventList specifies the callback events of the thread.
+     * @param thread specifies the current thread.
+     */
+    private void fireCallback(CallbackEventList callbackEventList, Thread thread)
+    {
+        Callback firingCallback = null;
+        Object context = null;
+
+        synchronized (callbackEventList.listLock)
+        {
+            if (!callbackEventList.eventList.contains(this))
+            {
+                firingCallback = callback;
+                context = callbackContext;
+                // Clear the callback stuff before doing the callback since the callback may reuse and chain to
+                // another callback.
+                callback = null;
+                callbackContext = null;
+            }
+        }
+
+        if (firingCallback != null)
+        {
+            if (staticTracer.isMsgLevelEnabled(TrcDbgTrace.MsgLevel.DEBUG))
+            {
+                staticTracer.traceDebug(
+                    moduleName, "Doing event callback for " + this + " on thread " + thread.getName() + ".");
+            }
+            firingCallback.notify(context, isCanceled());
+        }
+    }   //fireCallback
 
 }   //class TrcEvent

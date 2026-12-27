@@ -47,7 +47,7 @@ public class TrcGridDrive
     private final double turnEndAdj;
     private final TrcTaskMgr.TaskObject gridDriveTaskObj;
     private final TrcEvent callbackEvent;
-    private final ArrayList<TrcPose2D> gridDriveQueue = new ArrayList<>();
+    private final ArrayList<TrcPose2d> gridDriveQueue = new ArrayList<>();
 
     /**
      * Constructor: Creates an instance of the object.
@@ -161,9 +161,9 @@ public class TrcGridDrive
      * @param pose specifies the pose in real world units.
      * @return pose in the grid cell units.
      */
-    public TrcPose2D poseToGridCell(TrcPose2D pose)
+    public TrcPose2d poseToGridCell(TrcPose2d pose)
     {
-        return new TrcPose2D(pose.x / gridCellSize, pose.y / gridCellSize, pose.angle);
+        return new TrcPose2d(pose.x / gridCellSize, pose.y / gridCellSize, pose.angle);
     }   //poseToGridCell
 
     /**
@@ -172,9 +172,9 @@ public class TrcGridDrive
      * @param gridCell specifies the grid cell pose in grid cell units.
      * @return pose in real world units.
      */
-    public TrcPose2D gridCellToPose(TrcPose2D gridCell)
+    public TrcPose2d gridCellToPose(TrcPose2d gridCell)
     {
-        return new TrcPose2D(gridCell.x * gridCellSize, gridCell.y * gridCellSize, gridCell.angle);
+        return new TrcPose2d(gridCell.x * gridCellSize, gridCell.y * gridCellSize, gridCell.angle);
     }   //gridCellToPose
 
     /**
@@ -184,9 +184,9 @@ public class TrcGridDrive
      * @param gridCell specifies the grid cell to adjust in the unit of cells.
      * @return adjusted gridCell in the unit of cells.
      */
-    public TrcPose2D adjustGridCellCenter(TrcPose2D gridCell)
+    public TrcPose2d adjustGridCellCenter(TrcPose2d gridCell)
     {
-        return new TrcPose2D(
+        return new TrcPose2d(
             adjustToGridCellCenter(gridCell.x), adjustToGridCellCenter(gridCell.y),
             adjustGridCellHeading(gridCell.angle));
     }   //adjustGridCellCenter
@@ -197,7 +197,7 @@ public class TrcGridDrive
      * @param pose specifies the pose in real world units to be adjusted.
      * @return adjusted pose in real world units.
      */
-    public TrcPose2D adjustPoseToGridCellCenter(TrcPose2D pose)
+    public TrcPose2d adjustPoseToGridCellCenter(TrcPose2d pose)
     {
         return gridCellToPose(adjustGridCellCenter(poseToGridCell(pose)));
     }   //adjustPoseToGridCellCenter
@@ -210,8 +210,8 @@ public class TrcGridDrive
      */
     public void resetGridCellCenter()
     {
-        TrcPose2D robotPose = driveBase.getFieldPosition();
-        TrcPose2D cellCenterPose = adjustPoseToGridCellCenter(robotPose);
+        TrcPose2d robotPose = driveBase.getFieldPosition();
+        TrcPose2d cellCenterPose = adjustPoseToGridCellCenter(robotPose);
         // Do not change the heading, use original robot pose heading. We are resetting just the position.
         cellCenterPose.angle = robotPose.angle;
         driveBase.setFieldPosition(cellCenterPose);
@@ -230,9 +230,9 @@ public class TrcGridDrive
      * @param endCell specifies the end cell.
      * @return intermediate cell if one is needed, null if end cell is already inline with the start cell.
      */
-    private TrcPose2D getIntermediateGridCell(TrcPose2D startCell, TrcPose2D endCell)
+    private TrcPose2d getIntermediateGridCell(TrcPose2d startCell, TrcPose2d endCell)
     {
-        TrcPose2D intermediateCell = null;
+        TrcPose2d intermediateCell = null;
 
         if (startCell.x != endCell.x && startCell.y != endCell.y)
         {
@@ -263,7 +263,7 @@ public class TrcGridDrive
     {
         if (xGridCells != 0 && yGridCells == 0 || yGridCells != 0 && xGridCells == 0)
         {
-            gridDriveQueue.add(new TrcPose2D(xGridCells, yGridCells, 0.0));
+            gridDriveQueue.add(new TrcPose2d(xGridCells, yGridCells, 0.0));
             tracer.traceDebug(
                 moduleName,
                 "CellUnits=" + xGridCells + "/" + yGridCells +
@@ -298,14 +298,14 @@ public class TrcGridDrive
      *
      * @param endPoint specifies the endpoint in real world units.
      */
-    public void driveToEndPoint(TrcPose2D endPoint)
+    public void driveToEndPoint(TrcPose2d endPoint)
     {
         if (driveBase.acquireExclusiveAccess(moduleName))
         {
-            TrcPose2D robotPose = driveBase.getFieldPosition();
-            TrcPose2D startGridCell = adjustGridCellCenter(poseToGridCell(robotPose));
-            TrcPose2D endGridCell = adjustGridCellCenter(poseToGridCell(endPoint));
-            TrcPose2D intermediateGridCell = getIntermediateGridCell(startGridCell, endGridCell);
+            TrcPose2d robotPose = driveBase.getFieldPosition();
+            TrcPose2d startGridCell = adjustGridCellCenter(poseToGridCell(robotPose));
+            TrcPose2d endGridCell = adjustGridCellCenter(poseToGridCell(endPoint));
+            TrcPose2d intermediateGridCell = getIntermediateGridCell(startGridCell, endGridCell);
             TrcPathBuilder pathBuilder = new TrcPathBuilder(robotPose, false).append(gridCellToPose(startGridCell));
 
             if (intermediateGridCell != null)
@@ -354,9 +354,9 @@ public class TrcGridDrive
     {
         if (driveBase.acquireExclusiveAccess(moduleName))
         {
-            TrcPose2D robotPose = driveBase.getFieldPosition();
-            TrcPose2D startGridPose = adjustPoseToGridCellCenter(robotPose);
-            TrcPose2D prevSegment = new TrcPose2D(0.0, 0.0, startGridPose.angle);
+            TrcPose2d robotPose = driveBase.getFieldPosition();
+            TrcPose2d startGridPose = adjustPoseToGridCellCenter(robotPose);
+            TrcPose2d prevSegment = new TrcPose2d(0.0, 0.0, startGridPose.angle);
             // The first point of the path is center of the grid cell the robot is on.
             TrcPathBuilder pathBuilder = new TrcPathBuilder(robotPose, false).append(startGridPose);
             tracer.traceVerbose(
@@ -368,7 +368,7 @@ public class TrcGridDrive
             boolean deferSegment = false;
             while (gridDriveQueue.size() > 0)
             {
-                TrcPose2D nextSegment = gridDriveQueue.get(0);
+                TrcPose2d nextSegment = gridDriveQueue.get(0);
 
                 tracer.traceVerbose(
                     moduleName,
@@ -388,9 +388,9 @@ public class TrcGridDrive
                 }
                 else
                 {
-                    TrcPose2D prevEndPoint = prevSegment.clone();
-                    TrcPose2D nextStartPoint = new TrcPose2D();
-                    TrcPose2D nextSegmentPoint = nextSegment.clone();
+                    TrcPose2d prevEndPoint = prevSegment.clone();
+                    TrcPose2d nextStartPoint = new TrcPose2d();
+                    TrcPose2d nextSegmentPoint = nextSegment.clone();
                     double forwardAdj = turnStartAdj > 0.0? 1.0: 0.0;
                     // Turning, create an endpoint for the first segment and a startpoint for the next segment.
                     if (prevSegment.angle == 0.0)
@@ -473,17 +473,17 @@ public class TrcGridDrive
 
                     // Create endpoint of the previous segment.
                     pathBuilder.append(
-                        new TrcPose2D(startGridPose.x + prevEndPoint.x * gridCellSize,
+                        new TrcPose2d(startGridPose.x + prevEndPoint.x * gridCellSize,
                                       startGridPose.y + prevEndPoint.y * gridCellSize,
                                       prevEndPoint.angle));
                     // Create startpoint of the next segment.
                     pathBuilder.append(
-                        new TrcPose2D(startGridPose.x + nextStartPoint.x * gridCellSize,
+                        new TrcPose2d(startGridPose.x + nextStartPoint.x * gridCellSize,
                                       startGridPose.y + nextStartPoint.y * gridCellSize,
                                       nextStartPoint.angle));
                     // Create the next segment point.
                     pathBuilder.append(
-                        new TrcPose2D(startGridPose.x + nextSegmentPoint.x * gridCellSize,
+                        new TrcPose2d(startGridPose.x + nextSegmentPoint.x * gridCellSize,
                                       startGridPose.y + nextSegmentPoint.y * gridCellSize,
                                       nextSegmentPoint.angle));
 
@@ -503,7 +503,7 @@ public class TrcGridDrive
             {
                 // The last loop was a coalesce loop. It means we have one more segment to add to the path.
                 pathBuilder.append(
-                    new TrcPose2D(startGridPose.x + prevSegment.x * gridCellSize,
+                    new TrcPose2d(startGridPose.x + prevSegment.x * gridCellSize,
                                   startGridPose.y + prevSegment.y * gridCellSize,
                                   prevSegment.angle));
             }
@@ -534,7 +534,7 @@ public class TrcGridDrive
      * @param nextSegment specifies the next segment position.
      * @return true if the robot will turn from the previous segment to the next segment, false otherwise.
      */
-    private boolean willTurn(TrcPose2D prevSegment, TrcPose2D nextSegment)
+    private boolean willTurn(TrcPose2d prevSegment, TrcPose2d nextSegment)
     {
         return (nextSegment.y != 0.0 && (prevSegment.angle == 0.0 || prevSegment.angle == 180.0)) ||
                (nextSegment.x != 0.0 && (prevSegment.angle == 90.0 || prevSegment.angle == 270.0));

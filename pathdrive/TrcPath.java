@@ -153,7 +153,7 @@ public class TrcPath
      * @param referencePose specifies the reference pose to translate all waypoints to be referenced to.
      * @return the translated path.
      */
-    public TrcPath relativeTo(TrcPose2D referencePose)
+    public TrcPath relativeTo(TrcPose2d referencePose)
     {
         TrcWaypoint[] waypoints = inDegrees ? this.waypoints : toDegrees().waypoints;
         TrcWaypoint[] newPoints = new TrcWaypoint[waypoints.length];
@@ -175,7 +175,7 @@ public class TrcPath
      * @param absoluteStartPose specifies the absolute pose of the first point in the path.
      * @return path with absolute waypoints.
      */
-    public TrcPath toAbsolute(TrcPose2D absoluteStartPose)
+    public TrcPath toAbsolute(TrcPose2d absoluteStartPose)
     {
         TrcWaypoint[] waypoints = inDegrees ? this.waypoints : toDegrees().waypoints;
         TrcWaypoint[] newPoints = new TrcWaypoint[waypoints.length];
@@ -351,7 +351,7 @@ public class TrcPath
             point1.pose.angle,
             TrcWarpSpace.getOptimizedTarget(point2.pose.angle, point1.pose.angle, inDegrees? 360.0: 2*Math.PI),
             weight);
-        return new TrcWaypoint(timestep, new TrcPose2D(x, y, heading), position, velocity, acceleration, jerk);
+        return new TrcWaypoint(timestep, new TrcPose2d(x, y, heading), position, velocity, acceleration, jerk);
     }   //interpolate
 
     /**

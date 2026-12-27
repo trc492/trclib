@@ -40,19 +40,19 @@ import java.util.ArrayList;
  * <p>
  * In INCREMENTAL_PATH mode, we would do:
  * TrcPathBuilder pathBuilder = new TrcPathBuilder(driveBase.getFieldPosition(), true)
- *                                  .append(new TrcPose2D(0.0, 24.0, -90.0))
- *                                  .append(new TrcPose2D(36.0, 0.0, 0.0));
+ *                                  .append(new TrcPose2d(0.0, 24.0, -90.0))
+ *                                  .append(new TrcPose2d(36.0, 0.0, 0.0));
  * </p>
  * In REFERENCE_FRAME_PATH mode, we would do:
  * TrcPathBuilder pathBuilder = new TrcPathBuilder(driveBase.getFieldPosition(), false)
  *                                  .append(driveBase.getFieldPosition())
- *                                  .append(new TrcPose2D(48.0, 36.0, -90.0))
- *                                  .append(new TrcPose2D(48.0, 72.0, -90.0));
+ *                                  .append(new TrcPose2d(48.0, 36.0, -90.0))
+ *                                  .append(new TrcPose2d(48.0, 72.0, -90.0));
  */
 public class TrcPathBuilder
 {
     private final ArrayList<TrcWaypoint> waypointList = new ArrayList<>();
-    private final TrcPose2D startingPose;
+    private final TrcPose2d startingPose;
     private final boolean incrementalPath;
     private final boolean inDegrees;
 
@@ -64,7 +64,7 @@ public class TrcPathBuilder
      *                        false if appending point is in the same reference frame as startingPose.
      * @param inDegrees specifies true if appending points have headings with degree unit, false with radian units.
      */
-    public TrcPathBuilder(TrcPose2D startingPose, boolean incrementalPath, boolean inDegrees)
+    public TrcPathBuilder(TrcPose2d startingPose, boolean incrementalPath, boolean inDegrees)
     {
         this.startingPose = startingPose;
         this.incrementalPath = incrementalPath;
@@ -79,7 +79,7 @@ public class TrcPathBuilder
      * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
      *                        false if appending point is in the same reference frame as startingPose.
      */
-    public TrcPathBuilder(TrcPose2D startingPose, boolean incrementalPath)
+    public TrcPathBuilder(TrcPose2d startingPose, boolean incrementalPath)
     {
         this(startingPose, incrementalPath, true);
     }   //TrcPathBuilder
@@ -101,7 +101,7 @@ public class TrcPathBuilder
             // Transform it to be in the same reference frame as startingPose by adding it cumulatively to the
             // previous point.
             //
-            TrcPose2D prevPose = waypointList.get(waypointList.size() - 1).pose;
+            TrcPose2d prevPose = waypointList.get(waypointList.size() - 1).pose;
             waypoint.pose.setAs(prevPose.addRelativePose(waypoint.pose));
         }
         waypointList.add(waypoint);
@@ -117,7 +117,7 @@ public class TrcPathBuilder
      * @param velocity specifies the velocity at the pose.
      * @return this instance.
      */
-    public TrcPathBuilder append(TrcPose2D pose, TrcPose2D velocity)
+    public TrcPathBuilder append(TrcPose2d pose, TrcPose2d velocity)
     {
         return append(new TrcWaypoint(pose, velocity));
     }   //append
@@ -129,7 +129,7 @@ public class TrcPathBuilder
      *             previous point, otherwise it is in the same reference frame as startingPose.
      * @return this instance.
      */
-    public TrcPathBuilder append(TrcPose2D pose)
+    public TrcPathBuilder append(TrcPose2d pose)
     {
         return append(new TrcWaypoint(pose, null));
     }   //append

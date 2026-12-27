@@ -35,7 +35,7 @@ import trclib.dataprocessor.TrcUtil;
 import trclib.dataprocessor.TrcWrapValueConverter;
 import trclib.motor.TrcMotor;
 import trclib.motor.TrcMotor.PidParams;
-import trclib.pathdrive.TrcPose2D;
+import trclib.pathdrive.TrcPose2d;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
 import trclib.robotcore.TrcExclusiveSubsystem;
@@ -429,18 +429,18 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     public static class Odometry
     {
         public double timestamp;
-        public TrcPose2D position;
-        public TrcPose2D velocity;
-        public TrcPose2D acceleration;
+        public TrcPose2d position;
+        public TrcPose2d velocity;
+        public TrcPose2d acceleration;
 
         /**
          * Constructor: Create an instance of the object.
          */
         public Odometry()
         {
-            position = new TrcPose2D();
-            velocity = new TrcPose2D();
-            acceleration = new TrcPose2D();
+            position = new TrcPose2d();
+            velocity = new TrcPose2d();
+            acceleration = new TrcPose2d();
         }   //Odometry
 
         /**
@@ -450,7 +450,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
          * @param velocity specifies the initial velocity.
          * @param acceleration specifies the initial acceleration.
          */
-        public Odometry(TrcPose2D position, TrcPose2D velocity, TrcPose2D acceleration)
+        public Odometry(TrcPose2d position, TrcPose2d velocity, TrcPose2d acceleration)
         {
             this.position = position;
             this.velocity = velocity;
@@ -484,7 +484,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
          *
          * @param pose specifies the pose to set the position info to.
          */
-        void setPositionAs(TrcPose2D pose)
+        void setPositionAs(TrcPose2d pose)
         {
             this.position.setAs(pose);
         }   //setPositionAs
@@ -494,7 +494,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
          *
          * @param pose specifies the pose to set the velocity info to.
          */
-        void setVelocityAs(TrcPose2D pose)
+        void setVelocityAs(TrcPose2d pose)
         {
             this.velocity.setAs(pose);
         }   //setVelocityAs
@@ -504,7 +504,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
          *
          * @param pose specifies the pose to set the acceleration info to.
          */
-        void setAccelerationAs(TrcPose2D pose)
+        void setAccelerationAs(TrcPose2d pose)
         {
             this.acceleration.setAs(pose);
         }   //setAccelerationAs
@@ -859,7 +859,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      *
      * @return a copy of the robot position relative to the field origin.
      */
-    public TrcPose2D getFieldPosition()
+    public TrcPose2d getFieldPosition()
     {
         synchronized (odometry)
         {
@@ -872,7 +872,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      *
      * @return a copy of the robot velocity relative to the robot frame.
      */
-    public TrcPose2D getRobotVelocity()
+    public TrcPose2d getRobotVelocity()
     {
         synchronized (odometry)
         {
@@ -885,7 +885,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      *
      * @return a copy of the robot acceleration.
      */
-    public TrcPose2D getFieldAcceleration()
+    public TrcPose2d getFieldAcceleration()
     {
         synchronized (odometry)
         {
@@ -900,7 +900,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * @param pose specifies the absolute position of the robot relative to the field origin.
      * @param positionOnly specifies true for setting position only but not heading, false to also set heading.
      */
-    public void setFieldPosition(TrcPose2D pose, boolean positionOnly)
+    public void setFieldPosition(TrcPose2d pose, boolean positionOnly)
     {
         synchronized (odometry)
         {
@@ -924,7 +924,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      *
      * @param pose specifies the absolute position of the robot relative to the field origin.
      */
-    public void setFieldPosition(TrcPose2D pose)
+    public void setFieldPosition(TrcPose2d pose)
     {
         setFieldPosition(pose, false);
     }   //setFieldPosition
@@ -936,7 +936,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * @param transformAngle specifies true to also transform angle, false to leave it alone.
      * @return position transformed into the new reference pose.
      */
-    public TrcPose2D getPositionRelativeTo(TrcPose2D posPose, boolean transformAngle)
+    public TrcPose2d getPositionRelativeTo(TrcPose2d posPose, boolean transformAngle)
     {
         synchronized (odometry)
         {
@@ -950,7 +950,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * @param posPose specifies the position to be referenced to.
      * @return position transformed into the new reference pose.
      */
-    public TrcPose2D getPositionRelativeTo(TrcPose2D posPose)
+    public TrcPose2d getPositionRelativeTo(TrcPose2d posPose)
     {
         return getPositionRelativeTo(posPose, true);
     }   //getPositionRelativeTo
@@ -962,7 +962,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * @param refAngle specifies the reference angle to be relative to.
      * @return velocity transformed into the new reference pose.
      */
-    public TrcPose2D getVelocityRelativeTo(TrcPose2D velPose, double refAngle)
+    public TrcPose2d getVelocityRelativeTo(TrcPose2d velPose, double refAngle)
     {
         synchronized (odometry)
         {
@@ -971,7 +971,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             // angle of velPose is really the angular velocity not an angle, so we must duplicate velPose to a new
             // pose and change the angle member to be the refAngle and let the caller provide that angle.
             //
-            TrcPose2D pose = velPose.clone();
+            TrcPose2d pose = velPose.clone();
             pose.angle = refAngle;
             return odometry.velocity.relativeTo(pose, false);
         }
@@ -984,7 +984,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * @return robot position relative to the reference position, or robot field position if no reference odometry
      *         set.
      */
-    public TrcPose2D getRelativePosition()
+    public TrcPose2d getRelativePosition()
     {
         synchronized (odometry)
         {
@@ -1000,7 +1000,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
      * @return robot velocity relative to the reference velocity, or robot field velocity if no reference odometry
      *         set.
      */
-    public TrcPose2D getRelativeVelocity()
+    public TrcPose2d getRelativeVelocity()
     {
         synchronized (odometry)
         {
@@ -2360,7 +2360,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             double currTime = TrcTimer.getCurrentTime();
             double deltaTime = currTime - odometry.timestamp;
             odometry.timestamp = currTime;
-            TrcPose2D prevVelocity = odometry.velocity.clone();
+            TrcPose2d prevVelocity = odometry.velocity.clone();
             Odometry odometryDelta;
 
             if (odometryWheels != null)
@@ -2371,12 +2371,12 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             else if (absoluteOdometry != null)
             {
                 absoluteOdometry.updateCache();
-                TrcPose2D currPos = absoluteOdometry.getPosition();
+                TrcPose2d currPos = absoluteOdometry.getPosition();
                 odometry.position.x = currPos.x;
                 odometry.position.y = currPos.y;
                 odometry.position.angle =
                     absOdoHeadingWrapConverter != null? absOdoHeadingWrapConverter.getContinuousValue(): currPos.angle;
-                TrcPose2D currVel = absoluteOdometry.getVelocity();
+                TrcPose2d currVel = absoluteOdometry.getVelocity();
                 odometry.velocity.x = currVel.x;
                 odometry.velocity.y = currVel.y;
                 odometry.velocity.angle = currVel.angle;

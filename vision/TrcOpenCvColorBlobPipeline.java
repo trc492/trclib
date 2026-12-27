@@ -48,8 +48,8 @@ import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicReference;
 
 import trclib.dataprocessor.TrcUtil;
-import trclib.pathdrive.TrcPose2D;
-import trclib.pathdrive.TrcPose3D;
+import trclib.pathdrive.TrcPose2d;
+import trclib.pathdrive.TrcPose3d;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.timer.TrcTimer;
 
@@ -643,7 +643,7 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
         private double objHeight = 0.0;
         private Mat cameraMatrix = null;
         private MatOfDouble distCoeffs = null;
-        private TrcPose3D cameraPose = null;
+        private TrcPose3d cameraPose = null;
         private MatOfPoint3f objPoints = null;
 
         /**
@@ -667,7 +667,7 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
          * @param cameraPose specifies the camera pose from robot center.
          * @return this object for chaining.
          */
-        public SolvePnpParams setSolvePnpParams(TrcVision.LensInfo lensInfo, TrcPose3D cameraPose)
+        public SolvePnpParams setSolvePnpParams(TrcVision.LensInfo lensInfo, TrcPose3d cameraPose)
         {
             cameraMatrix = new Mat(3, 3, CvType.CV_64FC1);
             cameraMatrix.put(
@@ -766,7 +766,7 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
          * @return robot field pose.
          */
         @Override
-        public TrcPose2D getRobotPose()
+        public TrcPose2d getRobotPose()
         {
             // ColorBlob detection does not support calculating robotPose.
             return null;
@@ -778,7 +778,7 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
          * @return pose of the detected target relative to camera, null if not supported.
          */
         @Override
-        public TrcPose2D getTargetPose()
+        public TrcPose2d getTargetPose()
         {
             if (targetPose2d == null)
             {
@@ -1014,7 +1014,7 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
          * @param cameraPose specifies the camera's 3D position on the robot.
          * @return projected 2D pose on the ground.
          */
-        private TrcPose2D projectPose(Mat rvec, Mat tvec, TrcPose3D cameraPose)
+        private TrcPose2d projectPose(Mat rvec, Mat tvec, TrcPose3d cameraPose)
         {
             Mat camera_rvec = null;
             Mat camera_tvec = null;
@@ -1039,7 +1039,7 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
                 {
                     double theta = Math.atan2(-rMat12[0], -rMat02[0]);
 
-                    return new TrcPose2D(tVec00[0], tVec10[0], Math.toDegrees(theta));
+                    return new TrcPose2d(tVec00[0], tVec10[0], Math.toDegrees(theta));
                 }
             }
             finally
@@ -1062,7 +1062,7 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
          * @param cameraPose specifies the camera's 3D position on the robot.
          * @return rotational vector of the camera on the robot.
          */
-        private Mat cameraRVec(TrcPose3D cameraPose)
+        private Mat cameraRVec(TrcPose3d cameraPose)
         {
             // The camera pose angles are WPILib angles: yaw CCW around up, pitch CCW around left, roll CCW around
             // forward.
@@ -1088,7 +1088,7 @@ public class TrcOpenCvColorBlobPipeline implements TrcOpenCvPipeline
          * @param cameraPose specifies the camera's 3D position on the robot.
          * @return translational vector of the camera on the robot.
          */
-        private Mat cameraTVec(TrcPose3D cameraPose)
+        private Mat cameraTVec(TrcPose3d cameraPose)
         {
             Mat tvec = new Mat(3, 1, CvType.CV_64F);
             // TODO: The translation is passed as (right, forward, up) while the rotation above uses (forward, left,

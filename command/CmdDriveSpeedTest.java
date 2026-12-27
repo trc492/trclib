@@ -29,7 +29,7 @@ import trclib.dataprocessor.TrcUtil;
 import trclib.drivebase.TrcDriveBase;
 import trclib.driverio.TrcDashboard;
 import trclib.motor.TrcMotor;
-import trclib.pathdrive.TrcPose2D;
+import trclib.pathdrive.TrcPose2d;
 import trclib.robotcore.TrcCommand;
 import trclib.robotcore.TrcRobot;
 import trclib.timer.TrcTimer;
@@ -154,7 +154,7 @@ public class CmdDriveSpeedTest extends TrcCommand
     protected boolean runCmdTask(double elapsedTime)
     {
         double currTime = TrcTimer.getCurrentTime();
-        TrcPose2D robotVel = driveBase.getRobotVelocity();
+        TrcPose2d robotVel = driveBase.getRobotVelocity();
 
         velocity = TrcUtil.magnitude(robotVel.x, robotVel.y);
         turnRate = Math.abs(robotVel.angle);

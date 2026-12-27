@@ -25,7 +25,7 @@ package trclib.robotcore;
 import java.io.File;
 
 import trclib.pathdrive.TrcPidDrive;
-import trclib.pathdrive.TrcPose2D;
+import trclib.pathdrive.TrcPose2d;
 import trclib.pathdrive.TrcPurePursuitDrive;
 import trclib.sensor.TrcRobotBattery;
 import trclib.drivebase.TrcDriveBase;
@@ -838,8 +838,8 @@ public class TrcDbgTrace
             {
                 if (pidDrive != null && pidDrive.isActive())
                 {
-                    TrcPose2D robotPose = driveBase.getFieldPosition();
-                    TrcPose2D targetPose = pidDrive.getAbsoluteTargetPose();
+                    TrcPose2d robotPose = driveBase.getFieldPosition();
+                    TrcPose2d targetPose = pidDrive.getAbsoluteTargetPose();
                     msg.append(" RobotPose=")
                        .append(robotPose)
                        .append(" TargetPose=")
@@ -848,9 +848,9 @@ public class TrcDbgTrace
 
                 if (ppDrive != null && ppDrive.isActive())
                 {
-                    TrcPose2D robotPose = driveBase.getFieldPosition();
-                    TrcPose2D robotVel = driveBase.getRobotVelocity();
-                    TrcPose2D targetPose = ppDrive.getTargetFieldPosition();
+                    TrcPose2d robotPose = driveBase.getFieldPosition();
+                    TrcPose2d robotVel = driveBase.getRobotVelocity();
+                    TrcPose2d targetPose = ppDrive.getTargetFieldPosition();
                     msg.append(" RobotPose=")
                        .append(robotPose)
                        .append(" TargetPose=")

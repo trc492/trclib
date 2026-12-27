@@ -23,6 +23,9 @@
 package trclib.pathdrive;
 
 import org.apache.commons.math3.linear.RealVector;
+import org.wpilib.math.geometry.Pose2d;
+import org.wpilib.math.geometry.Rotation2d;
+import org.wpilib.math.util.UnitConversions;
 
 import java.io.BufferedReader;
 import java.io.FileReader;
@@ -44,7 +47,7 @@ import trclib.dataprocessor.TrcUtil;
  * angles in degrees. The angle is always the orientation of the pose (e.g. a heading), never the direction to the
  * position: compute a bearing from x and y (atan2(y, x)).
  */
-public class TrcPose2D
+public class TrcPose2d
 {
     public double x;
     public double y;
@@ -57,12 +60,12 @@ public class TrcPose2D
      * @param y specifies the y component of the position.
      * @param angle specifies the angle.
      */
-    public TrcPose2D(double x, double y, double angle)
+    public TrcPose2d(double x, double y, double angle)
     {
         this.x = x;
         this.y = y;
         this.angle = angle;
-    }   //TrcPose2D
+    }   //TrcPose2d
 
     /**
      * Constructor: Create an instance of the object.
@@ -70,10 +73,10 @@ public class TrcPose2D
      * @param data specifies an array with 3 elements: x, y and angle.
      * @throws ArrayIndexOutOfBoundsException if array size is less than 3.
      */
-    public TrcPose2D(double[] data)
+    public TrcPose2d(double[] data)
     {
         this(data[0], data[1], data[2]);
-    }   //TrcPose2D
+    }   //TrcPose2d
 
     /**
      * Constructor: Create an instance of the object.
@@ -81,18 +84,44 @@ public class TrcPose2D
      * @param x specifies the x coordinate of the position.
      * @param y specifies the y coordinate of the position.
      */
-    public TrcPose2D(double x, double y)
+    public TrcPose2d(double x, double y)
     {
         this(x, y, 0.0);
-    }   //TrcPose2D
+    }   //TrcPose2d
 
     /**
      * Constructor: Create an instance of the object.
      */
-    public TrcPose2D()
+    public TrcPose2d()
     {
         this(0.0, 0.0, 0.0);
-    }   //TrcPose2D
+    }   //TrcPose2d
+
+    /**
+     * This method converts a WPILib Pose2d to a TrcPose2d. Both use the same axes, only the units are different.
+     *
+     * @param pose specifies the WPILib pose in meters.
+     * @return converted pose in inches and degrees. The angle is in the range of -180 to 180 degrees.
+     */
+    public static TrcPose2d fromPose2d(Pose2d pose)
+    {
+        return new TrcPose2d(
+            UnitConversions.metersToInches(pose.getX()),
+            UnitConversions.metersToInches(pose.getY()),
+            pose.getRotation().getDegrees());
+    }   //fromPose2d
+
+    /**
+     * This method converts the pose to a WPILib Pose2d. Both use the same axes, only the units are different. A
+     * Pose2d does not keep full turns: an angle outside of -180 to 180 degrees is wrapped into that range.
+     *
+     * @return converted WPILib pose in meters.
+     */
+    public Pose2d toPose2d()
+    {
+        return new Pose2d(
+            UnitConversions.inchesToMeters(x), UnitConversions.inchesToMeters(y), Rotation2d.fromDegrees(angle));
+    }   //toPose2d
 
     /**
      * This method returns the string representation of the pose.
@@ -119,7 +148,7 @@ public class TrcPose2D
         if (loadFromResources)
         {
             InputStream inputStream =
-                Objects.requireNonNull(TrcPose2D.class.getClassLoader()).getResourceAsStream(path);
+                Objects.requireNonNull(TrcPose2d.class.getClassLoader()).getResourceAsStream(path);
 
             if (inputStream == null)
             {
@@ -139,7 +168,7 @@ public class TrcPose2D
      * @param loadFromResources specifies true if the data is from attached resources, false if from file system.
      * @return an array of poses.
      */
-    public static TrcPose2D[] loadPosesFromCsv(String path, boolean loadFromResources)
+    public static TrcPose2d[] loadPosesFromCsv(String path, boolean loadFromResources)
     {
         if (!path.toLowerCase(Locale.ROOT).endsWith(".csv"))
         {
@@ -148,7 +177,7 @@ public class TrcPose2D
 
         try (BufferedReader reader = new BufferedReader(openCsvReader(path, loadFromResources)))
         {
-            List<TrcPose2D> poseList = new ArrayList<>();
+            List<TrcPose2d> poseList = new ArrayList<>();
 
             reader.readLine();  // Get rid of the first header line.
 
@@ -171,10 +200,10 @@ public class TrcPose2D
                 double y = Double.parseDouble(tokens[1].trim());
                 double angle = Double.parseDouble(tokens[2].trim());
 
-                poseList.add(new TrcPose2D(x, y, angle));
+                poseList.add(new TrcPose2d(x, y, angle));
             }
 
-            return poseList.toArray(new TrcPose2D[0]);
+            return poseList.toArray(new TrcPose2d[0]);
         }
         catch (IOException e)
         {
@@ -201,7 +230,7 @@ public class TrcPose2D
             return false;
         }
 
-        TrcPose2D pose = (TrcPose2D) o;
+        TrcPose2d pose = (TrcPose2d) o;
 
         return Double.compare(pose.x, x) == 0 &&
                Double.compare(pose.y, y) == 0 &&
@@ -225,9 +254,9 @@ public class TrcPose2D
      * @return a copy of this pose.
      */
     @Override
-    public TrcPose2D clone()
+    public TrcPose2d clone()
     {
-        return new TrcPose2D(this.x, this.y, this.angle);
+        return new TrcPose2d(this.x, this.y, this.angle);
     }   //clone
 
     /**
@@ -235,7 +264,7 @@ public class TrcPose2D
      *
      * @param pose specifies the pose to make this pose equal to.
      */
-    public void setAs(TrcPose2D pose)
+    public void setAs(TrcPose2d pose)
     {
         this.x = pose.x;
         this.y = pose.y;
@@ -258,7 +287,7 @@ public class TrcPose2D
      * @param pose specifies the target pose to calculate the distance to.
      * @return linear distance to the specified pose.
      */
-    public double distanceTo(TrcPose2D pose)
+    public double distanceTo(TrcPose2d pose)
     {
         return toPosVector().getDistance(pose.toPosVector());
     }   //distanceTo
@@ -274,9 +303,9 @@ public class TrcPose2D
      * @param pose specifies the pose to be added.
      * @return resulting summed pose.
      */
-    public TrcPose2D add(TrcPose2D pose)
+    public TrcPose2d add(TrcPose2d pose)
     {
-        return new TrcPose2D(this.x + pose.x, this.y + pose.y, this.angle);
+        return new TrcPose2d(this.x + pose.x, this.y + pose.y, this.angle);
     }   //add
 
     /**
@@ -286,9 +315,9 @@ public class TrcPose2D
      * @param pose specifies the pose to be subtracted.
      * @return resulting difference pose.
      */
-    public TrcPose2D subtract(TrcPose2D pose)
+    public TrcPose2d subtract(TrcPose2d pose)
     {
-        return new TrcPose2D(this.x - pose.x, this.y - pose.y, this.angle);
+        return new TrcPose2d(this.x - pose.x, this.y - pose.y, this.angle);
     }   //subtract
 
     /**
@@ -297,9 +326,9 @@ public class TrcPose2D
      *
      * @return pose with negated translation.
      */
-    public TrcPose2D negate()
+    public TrcPose2d negate()
     {
-        return new TrcPose2D(-this.x, -this.y, this.angle);
+        return new TrcPose2d(-this.x, -this.y, this.angle);
     }   //negate
 
     /**
@@ -309,9 +338,9 @@ public class TrcPose2D
      * @param scale specifies the scalar multiplier.
      * @return scaled pose.
      */
-    public TrcPose2D scale(double scale)
+    public TrcPose2d scale(double scale)
     {
-        return new TrcPose2D(this.x * scale, this.y * scale, this.angle);
+        return new TrcPose2d(this.x * scale, this.y * scale, this.angle);
     }   //scale
 
     //
@@ -325,11 +354,11 @@ public class TrcPose2D
      * @param yOffset specifies the y offset in the local coordinate frame.
      * @return translated pose.
      */
-    public TrcPose2D translatePose(double xOffset, double yOffset)
+    public TrcPose2d translatePose(double xOffset, double yOffset)
     {
         RealVector offset = TrcUtil.createVector(xOffset, yOffset);
         RealVector rotatedOffset = TrcUtil.rotateCCW(offset, angle);
-        return new TrcPose2D(x + rotatedOffset.getEntry(0), y + rotatedOffset.getEntry(1), angle);
+        return new TrcPose2d(x + rotatedOffset.getEntry(0), y + rotatedOffset.getEntry(1), angle);
     }   //translatePose
 
     /**
@@ -339,10 +368,10 @@ public class TrcPose2D
      * @param rotationAngle specifies the rotation angle in degrees.
      * @return a new pose with the rotated positional coordinate and unchanged orientation.
      */
-    public TrcPose2D rotate(double rotationAngle)
+    public TrcPose2d rotate(double rotationAngle)
     {
         RealVector rotatedPos = TrcUtil.rotateCCW(toPosVector(), rotationAngle);
-        return new TrcPose2D(rotatedPos.getEntry(0), rotatedPos.getEntry(1), angle);
+        return new TrcPose2d(rotatedPos.getEntry(0), rotatedPos.getEntry(1), angle);
     }   //rotate
 
     /**
@@ -353,10 +382,10 @@ public class TrcPose2D
      * @param rotationAngle specifies the rotation angle in degrees.
      * @return a new pose with the rotated positional coordinate and orientation.
      */
-    public TrcPose2D rotatePose(double rotationAngle)
+    public TrcPose2d rotatePose(double rotationAngle)
     {
         RealVector rotatedPos = TrcUtil.rotateCCW(toPosVector(), rotationAngle);
-        return new TrcPose2D(rotatedPos.getEntry(0), rotatedPos.getEntry(1), angle + rotationAngle);
+        return new TrcPose2d(rotatedPos.getEntry(0), rotatedPos.getEntry(1), angle + rotationAngle);
     }   //roatePose
 
     /**
@@ -366,10 +395,10 @@ public class TrcPose2D
      * @param relativePose specifies the relative pose to add.
      * @return resulting global pose.
      */
-    public TrcPose2D addRelativePose(TrcPose2D relativePose)
+    public TrcPose2d addRelativePose(TrcPose2d relativePose)
     {
         RealVector rotatedRelativePos = TrcUtil.rotateCCW(relativePose.toPosVector(), angle);
-        return new TrcPose2D(
+        return new TrcPose2d(
             x + rotatedRelativePos.getEntry(0), y + rotatedRelativePos.getEntry(1), angle + relativePose.angle);
     }   //addRelativePose
 
@@ -381,12 +410,12 @@ public class TrcPose2D
      *                       false to preserve this pose's absolute angle.
      * @return this pose expressed in the reference pose's coordinate frame.
      */
-    public TrcPose2D relativeTo(TrcPose2D pose, boolean transformAngle)
+    public TrcPose2d relativeTo(TrcPose2d pose, boolean transformAngle)
     {
         RealVector delta = TrcUtil.createVector(this.x - pose.x, this.y - pose.y);
         RealVector relativePos = TrcUtil.rotateCCW(delta, -pose.angle);
         double relativeAngle = transformAngle? this.angle - pose.angle: this.angle;
-        return new TrcPose2D(relativePos.getEntry(0), relativePos.getEntry(1), relativeAngle);
+        return new TrcPose2d(relativePos.getEntry(0), relativePos.getEntry(1), relativeAngle);
     }   //relativeTo
 
     /**
@@ -396,7 +425,7 @@ public class TrcPose2D
      * @param pose specifies the reference pose.
      * @return this pose expressed in the reference pose's coordinate frame.
      */
-    public TrcPose2D relativeTo(TrcPose2D pose)
+    public TrcPose2d relativeTo(TrcPose2d pose)
     {
         return relativeTo(pose, true);
     }   //relativeTo
@@ -406,11 +435,11 @@ public class TrcPose2D
      *
      * @return inverse pose transformation.
      */
-    public TrcPose2D inverse()
+    public TrcPose2d inverse()
     {
         double inverseAngle = -angle;
         RealVector inversePos = TrcUtil.rotateCCW(toPosVector().mapMultiply(-1.0), inverseAngle);
-        return new TrcPose2D(inversePos.getEntry(0), inversePos.getEntry(1), inverseAngle);
+        return new TrcPose2d(inversePos.getEntry(0), inversePos.getEntry(1), inverseAngle);
     }   //inverse
 
-}   //class TrcPose2D
+}   //class TrcPose2d
