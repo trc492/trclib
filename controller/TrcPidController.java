@@ -225,7 +225,8 @@ public class TrcPidController
         double output = 0.0;
 
         double settlingStartTime = 0.0;
-        double setPointSign = 1.0;
+        // The side of the target (sign of the error) seen outside of the tolerance, 0 if not outside yet.
+        double setPointSign = 0.0;
         double stallDetectionDelay = 0.0;
         double stallDetectionTimeout = 0.0;
         double stallErrorRateThreshold = 0.0;
@@ -244,7 +245,7 @@ public class TrcPidController
         {
             settlingStartTime = 0.0;
             posSetpoint = 0.0;
-            setPointSign = 1.0;
+            setPointSign = 0.0;
             timestamp = null;
             deltaTime = 0.0;
             input = 0.0;
@@ -836,7 +837,7 @@ public class TrcPidController
             pidCtrlState.posError = error;
             pidCtrlState.velError = 0.0;
             pidCtrlState.totalPosError = 0.0;
-            pidCtrlState.setPointSign = Math.signum(error);
+            pidCtrlState.setPointSign = 0.0;
             // No timestamp: the first calculate after a new target has no delta time, so it doesn't compute a
             // derivative over the few milliseconds since this call (a spike) or integrate.
             pidCtrlState.timestamp = null;
@@ -1075,14 +1076,22 @@ public class TrcPidController
             {
                 //
                 // Don't allow oscillation, so if we are within tolerance or we pass target, just quit.
-                // If setPointSign is positive, it means the target is "forward". So if currError <= tolerance,
-                // it means we are either within tolerance or have passed the target.
-                // If setPointSign is negative, it means the target is "backward". So if -currError <= tolerance,
-                // it means we are either within tolerance or have passed the target.
+                // We have passed the target if the error is outside of the tolerance on the other side of the target
+                // than it was before.
                 //
-                if (pidCtrlState.posError*pidCtrlState.setPointSign <= tolerance)
+                double errorSign = Math.signum(pidCtrlState.posError);
+
+                if (absErr <= tolerance)
                 {
                     onTarget = true;
+                }
+                else if (pidCtrlState.setPointSign == 0.0)
+                {
+                    pidCtrlState.setPointSign = errorSign;
+                }
+                else
+                {
+                    onTarget = errorSign != pidCtrlState.setPointSign;
                 }
                 tracer.traceDebug(
                     instanceName,
@@ -1172,7 +1181,14 @@ public class TrcPidController
             if (posSetpoint != null)
             {
                 // Relative setpoint is only applicable for position setpoint, all other setpoints are absolute.
-                pidCtrlState.posSetpoint = absSetPoint ? posSetpoint : pidCtrlState.input + posSetpoint;
+                double newSetpoint = absSetPoint ? posSetpoint : pidCtrlState.input + posSetpoint;
+
+                if (newSetpoint != pidCtrlState.posSetpoint)
+                {
+                    // The target moved: which side we approach it from must be determined again.
+                    pidCtrlState.posSetpoint = newSetpoint;
+                    pidCtrlState.setPointSign = 0.0;
+                }
             }
 
             if (velSetpoint != null)
@@ -1198,7 +1214,6 @@ public class TrcPidController
                 double errorBound = (pidCtrlState.inputMax - pidCtrlState.inputMin) / 2.0;
                 pidCtrlState.posError = inputMod(pidCtrlState.posError, -errorBound, errorBound);
             }
-            pidCtrlState.setPointSign = Math.signum(pidCtrlState.posError);
 
             // Calculate velocity error (differential error).
             // If deltaTime is zero, this is the first call to pid-calculate or the posSetpoint has changed.
