@@ -1375,9 +1375,12 @@ public class TrcPidDrive
         boolean yOnTarget = yPidCtrl == null || yPidCtrl.isOnTarget(yTolerance);
         boolean turnOnTarget = turnPidCtrl == null || turnPidCtrl.isOnTarget(turnTolerance);
         boolean onTarget = turnOnTarget && (turnOnly || xOnTarget && yOnTarget);
-        boolean stalled = (xPidCtrl == null || xPidCtrl.isStalled()) &&
-                          (yPidCtrl == null || yPidCtrl.isStalled()) &&
-                          (turnPidCtrl == null || turnPidCtrl.isStalled());
+        // Don't combine these calls with &&: short-circuit evaluation would skip the later ones, and isStalled must be
+        // called every loop to restart its stall timer when there is movement.
+        boolean xStalled = xPidCtrl == null || xPidCtrl.isStalled();
+        boolean yStalled = yPidCtrl == null || yPidCtrl.isStalled();
+        boolean turnStalled = turnPidCtrl == null || turnPidCtrl.isStalled();
+        boolean stalled = xStalled && yStalled && turnStalled;
         pidDriveTaskProfiler.recordProfilePointElapsedTime("UpdateStates", startNanoTime, true);
 
 //        if (stuckWheelHandler != null)

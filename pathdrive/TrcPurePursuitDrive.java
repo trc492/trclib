@@ -1295,10 +1295,16 @@ public class TrcPurePursuitDrive
             double currTime = TrcTimer.getCurrentTime();
             boolean timedOut = currTime >= timedOutTime;
 
-            stalled = xPosPidCtrl.isStalled() && (yPosPidCtrl == null || yPosPidCtrl.isStalled()) &&
-                      turnPidCtrl.isStalled();
-            boolean posOnTarget =
-                xPosPidCtrl.isOnTarget(posTolerance) && (yPosPidCtrl == null || yPosPidCtrl.isOnTarget(posTolerance));
+            // Don't combine these calls with &&: short-circuit evaluation would skip the later ones. isStalled must be
+            // called every loop to restart its stall timer when there is movement, and isOnTarget to restart its
+            // settling timer when the error is outside the tolerance.
+            boolean xStalled = xPosPidCtrl.isStalled();
+            boolean yStalled = yPosPidCtrl == null || yPosPidCtrl.isStalled();
+            boolean turnStalled = turnPidCtrl.isStalled();
+            stalled = xStalled && yStalled && turnStalled;
+            boolean xOnTarget = xPosPidCtrl.isOnTarget(posTolerance);
+            boolean yOnTarget = yPosPidCtrl == null || yPosPidCtrl.isOnTarget(posTolerance);
+            boolean posOnTarget = xOnTarget && yOnTarget;
             boolean headingOnTarget = turnPidCtrl.isOnTarget(turnTolerance);
 
             tracer.traceDebug(
