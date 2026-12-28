@@ -70,7 +70,6 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
     private final double wheelBaseLength;
     // WPILib uses meters, but any unit works for the kinematics. Everything here is in inches.
     private final SwerveDriveKinematics kinematics;
-    private final double maxDriveVelocity;  //in inches per second
     private final double maxTurnVelocity;   //in degrees per second
     private Double prevDriveTimestamp = null;
 
@@ -79,8 +78,8 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
      *
      * @param wheelBaseWidth specifies the width of the wheel base in inches.
      * @param wheelBaseLength specifies the length of the wheel base in inches.
-     * @param maxDriveVelocity specifies the robot velocity at full drive power in inches per second. It is also the
-     *        wheel velocity at full power, so with drive velocity control it must be the same as its maxWheelVelocity.
+     * @param maxWheelVelocity specifies the wheel velocity at full power in inches per second. It is also the robot
+     *        velocity at full drive power.
      * @param maxTurnVelocity specifies the robot turn velocity at full turn power in degrees per second.
      * @param flModule specifies the front left swerve module of the drive base.
      * @param frModule specifies the front right swerve module of the drive base.
@@ -88,21 +87,21 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
      * @param brModule specifies the back right swerve module of the drive base.
      */
     public TrcSwerveDrive(
-        double wheelBaseWidth, double wheelBaseLength, double maxDriveVelocity, double maxTurnVelocity,
+        double wheelBaseWidth, double wheelBaseLength, double maxWheelVelocity, double maxTurnVelocity,
         TrcSwerveModule flModule, TrcSwerveModule frModule, TrcSwerveModule blModule, TrcSwerveModule brModule)
     {
         super(
             wheelBaseWidth, flModule.driveMotor, frModule.driveMotor, blModule.driveMotor, brModule.driveMotor);
 
         this.wheelBaseLength = wheelBaseLength;
-        this.maxDriveVelocity = maxDriveVelocity;
         this.maxTurnVelocity = maxTurnVelocity;
         this.kinematics =
             new SwerveDriveKinematics(TrcWheelOdometry.getWheelLocations(wheelBaseWidth, wheelBaseLength));
 
-        if (maxDriveVelocity <= 0.0 || maxTurnVelocity <= 0.0)
+        setMaxWheelVelocity(maxWheelVelocity);
+        if (!(maxTurnVelocity > 0.0))
         {
-            throw new IllegalArgumentException("Swerve drive needs its max drive and turn velocities.");
+            throw new IllegalArgumentException("Max turn velocity must be positive (" + maxTurnVelocity + ").");
         }
 
         swerveModules = new TrcSwerveModule[4];
@@ -318,9 +317,10 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
                 yPower += antiTippingPower.getY();
             }
 
+            double maxWheelVelocity = getMaxWheelVelocity();
             ChassisVelocities robotVelocity =
                 new ChassisVelocities(
-                    TrcUtil.clipRange(xPower) * maxDriveVelocity, TrcUtil.clipRange(yPower) * maxDriveVelocity,
+                    TrcUtil.clipRange(xPower) * maxWheelVelocity, TrcUtil.clipRange(yPower) * maxWheelVelocity,
                     Math.toRadians(TrcUtil.clipRange(turnPower) * maxTurnVelocity))
                 .toRobotRelative(heading);
 
@@ -348,7 +348,7 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
                     moduleVelocities[i] = moduleVelocities[i].cosineScale(steerAngle);
                 }
             }
-            moduleVelocities = SwerveDriveKinematics.desaturateWheelVelocities(moduleVelocities, maxDriveVelocity);
+            moduleVelocities = SwerveDriveKinematics.desaturateWheelVelocities(moduleVelocities, maxWheelVelocity);
 
             for (int i = 0; i < swerveModules.length; i++)
             {
@@ -356,7 +356,7 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
                 swerveModules[i].setSteerAngle(moduleVelocities[i].angle.getDegrees(), false);
                 setWheelPower(
                     swerveModules[i].driveMotor,
-                    moduleVelocities[i].velocity / maxDriveVelocity * swerveModules[i].getWheelDirection());
+                    moduleVelocities[i].velocity / maxWheelVelocity * swerveModules[i].getWheelDirection());
             }
 
             if (xPower == 0.0 && yPower == 0.0 && turnPower == 0.0)

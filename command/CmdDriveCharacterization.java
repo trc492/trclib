@@ -263,7 +263,7 @@ public class CmdDriveCharacterization extends TrcCommand
 
         /**
          * This method sets the battery voltage at which the team swaps batteries. With it, the command computes
-         * maxWheelVelocity for the drive velocity control parameters: the wheel speed the model can still hold with
+         * maxWheelVelocity for BaseParams.setMaxWheelVelocity: the wheel speed the model can still hold with
          * that battery minus the load sag measured during the dynamic runs.
          *
          * @param minBatteryVoltage specifies the resting battery voltage in volts at which batteries are swapped
@@ -1182,7 +1182,7 @@ public class CmdDriveCharacterization extends TrcCommand
     }   //getKp
 
     /**
-     * This method returns the maximum wheel velocity for the drive velocity control parameters.
+     * This method returns the maximum wheel velocity for TrcDriveBase.BaseParams.setMaxWheelVelocity.
      *
      * @return max wheel velocity in inches per second, null if not available (see Params.setMinBatteryVoltage).
      */

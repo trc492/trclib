@@ -84,10 +84,9 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //enum MotorIndex
 
     /**
-     * This class contains the drive wheel velocity control parameters. maxWheelVelocity is the wheel speed (in scaled
-     * units per second, e.g. inches per second) at wheel power 1.0. It should be a speed that the weakest battery the
-     * team drives with can still reach under load, so that full power never saturates the wheels. The gains are
-     * normally characterized in volts (voltage gain enabled).
+     * This class contains the drive wheel velocity control parameters. The gains are normally characterized in volts
+     * (voltage gain enabled). The wheel velocity at full power is a parameter of the drive base (see
+     * BaseParams.setMaxWheelVelocity).
      */
     public static class DriveVelocityParams
     {
@@ -96,32 +95,15 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         public static final double DEF_ENCODER_FAULT_VELOCITY_RATIO = 0.02;
         public static final double DEF_ENCODER_FAULT_MOVING_RATIO = 0.25;
 
-        public double maxWheelVelocity;
         public TrcPidController.PidCoefficients pidCoeffs = new TrcPidController.PidCoefficients(0.0, 0.0, 0.0);
         public TrcPidController.FFCoefficients ffCoeffs = null;
         public boolean voltageGainEnabled = true;
         public boolean softwarePidEnabled = true;
         public double encoderFaultTimeout = DEF_ENCODER_FAULT_TIMEOUT;
         public double encoderFaultPower = DEF_ENCODER_FAULT_POWER;
-        public double encoderFaultVelocity;
-        public double encoderFaultMovingVelocity;
-
-        /**
-         * Constructor: Creates an instance of the object.
-         *
-         * @param maxWheelVelocity specifies the wheel velocity at wheel power 1.0 in scaled units per second.
-         */
-        public DriveVelocityParams(double maxWheelVelocity)
-        {
-            if (maxWheelVelocity <= 0.0)
-            {
-                throw new IllegalArgumentException("maxWheelVelocity must be positive.");
-            }
-
-            this.maxWheelVelocity = maxWheelVelocity;
-            this.encoderFaultVelocity = maxWheelVelocity*DEF_ENCODER_FAULT_VELOCITY_RATIO;
-            this.encoderFaultMovingVelocity = maxWheelVelocity*DEF_ENCODER_FAULT_MOVING_RATIO;
-        }   //DriveVelocityParams
+        // Null for the default: the ratios above of the max wheel velocity.
+        public Double encoderFaultVelocity = null;
+        public Double encoderFaultMovingVelocity = null;
 
         /**
          * This method returns the parameter values in string form.
@@ -131,8 +113,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         @Override
         public String toString()
         {
-            return "maxWheelVel=" + maxWheelVelocity +
-                   ",pidCoeffs=" + pidCoeffs +
+            return "pidCoeffs=" + pidCoeffs +
                    ",ffCoeffs=" + ffCoeffs +
                    ",voltageGain=" + voltageGainEnabled +
                    ",softwarePid=" + softwarePidEnabled +
@@ -219,6 +200,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         public double robotWidth = 0.0, robotLength = 0.0;
         public double wheelBaseWidth = 0.0, wheelBaseLength = 0.0;
 
+        public double maxWheelVelocity = 0.0;
         public DriveVelocityParams driveVelocityParams = null;
 
         public double drivePidTolerance = 0.0;
@@ -256,8 +238,22 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         }   //setRobotDimensions
 
         /**
+         * This method sets the velocity of a drive wheel at full power. Swerve drive and drive wheel velocity control
+         * need it. It should be a velocity that the weakest battery the team drives with can still reach under load, so
+         * that full power never saturates the wheels (CmdDriveCharacterization measures it).
+         *
+         * @param maxWheelVelocity specifies the wheel velocity at wheel power 1.0 in inches per second.
+         * @return this object for chaining.
+         */
+        public BaseParams setMaxWheelVelocity(double maxWheelVelocity)
+        {
+            this.maxWheelVelocity = maxWheelVelocity;
+            return this;
+        }   //setMaxWheelVelocity
+
+        /**
          * This method sets the drive wheel velocity control parameters. With them, the drive base commands each wheel
-         * a velocity (wheel power times maxWheelVelocity) instead of a power.
+         * a velocity (wheel power times the max wheel velocity) instead of a power.
          *
          * @param params specifies the drive wheel velocity control parameters.
          * @return this object for chaining.
@@ -644,6 +640,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     private Double badOdometryStartTime = null;
     // Drive wheel velocity control.
     private final Object velocityControlLock = new Object();
+    // Wheel velocity at wheel power 1.0 in inches per second, 0.0 if not set.
+    private volatile double maxWheelVelocity = 0.0;
     private DriveVelocityParams velocityParams = null;
     private boolean velocityControlEnabled = false;
     private Double[] encoderFaultStartTimes = null;
@@ -1504,15 +1502,45 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //getNumMotors
 
     /**
+     * This method sets the velocity of a drive wheel at full power (see BaseParams.setMaxWheelVelocity).
+     *
+     * @param maxWheelVelocity specifies the wheel velocity at wheel power 1.0 in inches per second.
+     */
+    public void setMaxWheelVelocity(double maxWheelVelocity)
+    {
+        if (!(maxWheelVelocity > 0.0))
+        {
+            throw new IllegalArgumentException("Max wheel velocity must be positive (" + maxWheelVelocity + ").");
+        }
+
+        this.maxWheelVelocity = maxWheelVelocity;
+    }   //setMaxWheelVelocity
+
+    /**
+     * This method returns the velocity of a drive wheel at full power.
+     *
+     * @return wheel velocity at wheel power 1.0 in inches per second, 0.0 if not set.
+     */
+    public double getMaxWheelVelocity()
+    {
+        return maxWheelVelocity;
+    }   //getMaxWheelVelocity
+
+    /**
      * This method sets up drive wheel velocity control: every drive motor gets the velocity PID parameters, and
      * velocity control is enabled. From then on, the drive methods command each wheel a velocity of wheel power times
-     * maxWheelVelocity instead of a power. The drive motors must already be scaled to the unit of maxWheelVelocity
-     * (see TrcMotor.setPositionSensorScaleAndOffset).
+     * the max wheel velocity instead of a power. The max wheel velocity must already be set (see setMaxWheelVelocity)
+     * and the drive motors must already be scaled to inches (see TrcMotor.setPositionSensorScaleAndOffset).
      *
      * @param params specifies the drive wheel velocity control parameters.
      */
     public void setDriveVelocityControl(DriveVelocityParams params)
     {
+        if (maxWheelVelocity == 0.0)
+        {
+            throw new IllegalStateException("Drive velocity control needs the max wheel velocity.");
+        }
+
         for (TrcMotor motor: motors)
         {
             motor.setVelocityPidParameters(
@@ -1529,7 +1557,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             encoderFaultStartTimes = new Double[motors.length];
             velocityControlEnabled = true;
         }
-        tracer.traceInfo(moduleName, "Drive velocity control: " + params);
+        tracer.traceInfo(moduleName, "Drive velocity control: maxWheelVel=" + maxWheelVelocity + "," + params);
     }   //setDriveVelocityControl
 
     /**
@@ -1583,9 +1611,9 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
 
     /**
      * This method sets the power of a drive wheel. With velocity control enabled, a non-zero wheel power is turned
-     * into a wheel velocity (wheel power times maxWheelVelocity); zero wheel power always sets power 0 so the motor
-     * stops in its brake or float mode instead of holding zero velocity. If the wheel's encoder is found dead, the
-     * drive base falls back to power control.
+     * into a wheel velocity (wheel power times the max wheel velocity); zero wheel power always sets power 0 so the
+     * motor stops in its brake or float mode instead of holding zero velocity. If the wheel's encoder is found dead,
+     * the drive base falls back to power control.
      *
      * @param motor specifies the drive motor.
      * @param wheelPower specifies the wheel power (range -1.0 to 1.0).
@@ -1598,7 +1626,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         {
             if (velocityControlEnabled && wheelPower != 0.0 && !checkEncoderFault(motor))
             {
-                wheelVelocity = wheelPower*velocityParams.maxWheelVelocity;
+                wheelVelocity = wheelPower*maxWheelVelocity;
             }
         }
 
@@ -1643,10 +1671,18 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             double currTime = TrcTimer.getCurrentTime();
             double power = motor.getPower();
             double velocity = motor.getVelocity();
+            double faultVelocity =
+                velocityParams.encoderFaultVelocity != null?
+                    velocityParams.encoderFaultVelocity:
+                    maxWheelVelocity*DriveVelocityParams.DEF_ENCODER_FAULT_VELOCITY_RATIO;
+            double movingVelocity =
+                velocityParams.encoderFaultMovingVelocity != null?
+                    velocityParams.encoderFaultMovingVelocity:
+                    maxWheelVelocity*DriveVelocityParams.DEF_ENCODER_FAULT_MOVING_RATIO;
 
             if (Math.abs(power) >= velocityParams.encoderFaultPower &&
-                Math.abs(velocity) < velocityParams.encoderFaultVelocity &&
-                otherWheelMaxVel >= velocityParams.encoderFaultMovingVelocity)
+                Math.abs(velocity) < faultVelocity &&
+                otherWheelMaxVel >= movingVelocity)
             {
                 if (encoderFaultStartTimes[index] == null)
                 {
