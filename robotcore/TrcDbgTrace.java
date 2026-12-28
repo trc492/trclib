@@ -22,6 +22,8 @@
 
 package trclib.robotcore;
 
+import org.wpilib.driverstation.DriverStationErrors;
+
 import java.io.File;
 
 import trclib.pathdrive.TrcPidDrive;
@@ -60,66 +62,12 @@ public class TrcDbgTrace
 
     }   //enum MsgLevel
 
-    /**
-     * This interface provides a platform independent way to write to the debug log. It is mainly for TrcLib which is
-     * platform agnostic. A platform dependent class will implement methods in this interface.
-     */
-    public interface DbgLog
-    {
-        /**
-         * This method is called to print a message with the specified message level to the debug console.
-         *
-         * @param level specifies the message level.
-         * @param msg specifies the message.
-         */
-        void msg(MsgLevel level, String msg);
-
-    }   //interface DbgLog
-
-    private static DbgLog dbgLog = null;
-    private static TrcDbgTrace globalTracer = null;
+    private static final TrcDbgTrace globalTracer = new TrcDbgTrace();
     private static TrcTraceLogger traceLogger = null;
     // Epoch time in msec of the start of the robot mode logged in the trace log, null if not marked.
     private static Long traceLogModeStartEpochTime = null;
 
     private MsgLevel msgLevel = MsgLevel.INFO;
-
-    /**
-     * Constructor: Create an instance of the object. This constructor is intended for internal use for creating
-     * the global tracer. For creating other tracers, use the constructor with just instanceName.
-     *
-     * @param callerName specifies the module name of the caller.
-     * @param dbgLog specifies the dbgLog object to be set.
-     */
-    public TrcDbgTrace(String callerName, DbgLog dbgLog)
-    {
-        if (callerName != null && dbgLog != null)
-        {
-            if (TrcDbgTrace.dbgLog == null && callerName.equals("TrcRobot") || callerName.equals("FtcOpMode"))
-            {
-                TrcDbgTrace.dbgLog = dbgLog;
-                TrcDbgTrace.globalTracer = this;
-            }
-            else
-            {
-                throw new IllegalStateException(
-                    "This constructor can only be called internally to create the global Tracer.");
-            }
-        }
-        else if (callerName != null ^ dbgLog != null)
-        {
-            throw new IllegalStateException(
-                "This constructor can only be called internally to create the global Tracer.");
-        }
-    }   //TrcDbgTrace
-
-    /**
-     * Constructor: Create an instance of the object.
-     */
-    public TrcDbgTrace()
-    {
-        this(null, null);
-    }   //TrcDbgTrace
 
     /**
      * This method sets the message level for this tracer.
@@ -142,11 +90,10 @@ public class TrcDbgTrace
     }   //getTraceLevel
 
     /**
-     * This method returns a global debug trace object for tracing OpMode code. If it doesn't exist yet, one is
-     * created. This is an easy way to quickly get some debug output without a whole lot of setup overhead as the
-     * full module-based debug tracing.
+     * This method returns the global tracer. It is for code that doesn't have its own tracer with its own message
+     * level.
      *
-     * @return global opMode trace object.
+     * @return global tracer.
      */
     public static TrcDbgTrace getGlobalTracer()
     {
@@ -390,18 +337,29 @@ public class TrcDbgTrace
         String msg =
             callerInstance + "." + new Throwable().getStackTrace()[methodIndex].getMethodName() + "_" + level +
             " [" + TrcTimer.getModeElapsedTime() + "] " + text;
-        // The platform installs the console logger when the robot program starts; there is none in a plain JVM
-        // (e.g. unit tests).
-        if (dbgLog != null)
-        {
-            dbgLog.msg(level, msg);
-        }
 
+        printMsg(level, msg);
         if (traceLogger != null)
         {
             traceLogger.logMessage(msg);
         }
     }   //traceMsgWorker
+
+    /**
+     * This method prints a message to the console, and warnings and errors also to the Driver Station.
+     *
+     * @param level specifies the message level.
+     * @param msg specifies the message.
+     */
+    private void printMsg(MsgLevel level, String msg)
+    {
+        switch (level)
+        {
+            case WARN -> DriverStationErrors.reportWarning(msg, false);
+            case ERR, FATAL -> DriverStationErrors.reportError(msg, false);
+            default -> System.out.println(msg);
+        }
+    }   //printMsg
 
     /**
      * This method is called to print an unconditional message.

@@ -23,7 +23,6 @@
 package trclib.robotcore;
 
 import org.wpilib.driverstation.Alliance;
-import org.wpilib.driverstation.DriverStationErrors;
 import org.wpilib.driverstation.MatchState;
 import org.wpilib.driverstation.MatchType;
 import org.wpilib.driverstation.RobotState;
@@ -388,10 +387,7 @@ public abstract class TrcRobot extends OpModeRobot
             // Simulated motors only run while the robot is enabled, and the battery voltage drops with their current.
             TrcSimulator.setPlatformHooks(RobotState::isEnabled, SystemcoreSim::setVInVoltage);
         }
-        //
-        // Must be done before instantiating TrcDbgTrace.
-        //
-        this.globalTracer = new TrcDbgTrace(moduleName, TrcRobot::printDbgMsg);
+        this.globalTracer = TrcDbgTrace.getGlobalTracer();
         DataLogManager.start();
         this.params = params;
         this.buildInfo = TrcBuildInfo.getBuildInfo();
@@ -406,22 +402,6 @@ public abstract class TrcRobot extends OpModeRobot
         // exits normally (e.g. closing the simulator), so its last buffered data is written.
         Runtime.getRuntime().addShutdownHook(new Thread(this::closeLogs, moduleName + ".shutdown"));
     }   //TrcRobot
-
-    /**
-     * This method prints a debug message to the console, and warnings and errors also to the Driver Station.
-     *
-     * @param level specifies the message level.
-     * @param msg specifies the message.
-     */
-    private static void printDbgMsg(TrcDbgTrace.MsgLevel level, String msg)
-    {
-        switch (level)
-        {
-            case WARN -> DriverStationErrors.reportWarning(msg, false);
-            case ERR, FATAL -> DriverStationErrors.reportError(msg, false);
-            default -> System.out.println(msg);
-        }
-    }   //printDbgMsg
 
     /**
      * This method checks the loop period before it is passed to WPILib.
