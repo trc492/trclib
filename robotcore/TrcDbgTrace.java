@@ -95,7 +95,7 @@ public class TrcDbgTrace
     {
         if (callerName != null && dbgLog != null)
         {
-            if (TrcDbgTrace.dbgLog == null && callerName.equals("FrcOpModeRobot") || callerName.equals("FtcOpMode"))
+            if (TrcDbgTrace.dbgLog == null && callerName.equals("TrcRobot") || callerName.equals("FtcOpMode"))
             {
                 TrcDbgTrace.dbgLog = dbgLog;
                 TrcDbgTrace.globalTracer = this;

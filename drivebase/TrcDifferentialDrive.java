@@ -22,26 +22,30 @@
 
 package trclib.drivebase;
 
+import org.wpilib.math.kinematics.DifferentialDriveKinematics;
+import org.wpilib.math.kinematics.DifferentialDriveWheelPositions;
+import org.wpilib.math.kinematics.DifferentialDriveWheelVelocities;
+
 import trclib.robotcore.TrcEvent;
-import trclib.sensor.TrcGyro;
 import trclib.motor.TrcMotor;
-import trclib.sensor.TrcOdometrySensor;
-import trclib.timer.TrcTimer;
 import trclib.dataprocessor.TrcUtil;
 
 /**
- * This class implements a platform independent simple drive base. The SimpleDriveBase class implements a drive train
- * that may consist of 2 to 6 motors. It supports tank drive, curve drive and arcade drive with motor stalled detection
- * and inverted drive mode. It also supports gyro assisted drive to keep robot driving straight.
+ * This class implements a platform independent differential drive base: a drive train of 2, 4 or 6 motors that turns by
+ * driving its left and right sides at different speeds. It supports tank drive, curve drive and arcade drive with motor
+ * stalled detection and inverted drive mode. It also supports gyro assisted drive to keep robot driving straight.
+ * <p>
+ * TrcMecanumDrive and TrcSwerveDrive extend this class because they can also be driven by their left and right sides.
  */
-public class TrcSimpleDrive extends TrcDriveBase
+public class TrcDifferentialDrive extends TrcDriveBase
 {
     private final String moduleName = getClass().getSimpleName();
+    protected final double wheelBaseWidth;
 
     /**
-     * Constructor: Create an instance of a 6-wheel drive base.
+     * Constructor: Creates an instance of a 6-wheel drive base.
      *
-     * @param gyro specifies the gyro. If none, it can be set to null.
+     * @param wheelBaseWidth specifies the distance between the left and right wheels in inches.
      * @param flMotor specifies the front left motor of the drive base.
      * @param frMotor specifies the front right motor of the drive base.
      * @param blMotor specifies the back left motor of the drive base.
@@ -49,11 +53,12 @@ public class TrcSimpleDrive extends TrcDriveBase
      * @param clMotor specifies the center left motor of a 6-wheel drive base.
      * @param crMotor specifies the center right motor of a 6-wheel drive base.
      */
-    public TrcSimpleDrive(
-        TrcGyro gyro, TrcMotor flMotor, TrcMotor frMotor, TrcMotor blMotor, TrcMotor brMotor,
+    public TrcDifferentialDrive(
+        double wheelBaseWidth, TrcMotor flMotor, TrcMotor frMotor, TrcMotor blMotor, TrcMotor brMotor,
         TrcMotor clMotor, TrcMotor crMotor)
     {
-        super(gyro, flMotor, frMotor, blMotor, brMotor, clMotor, crMotor);
+        super(flMotor, frMotor, blMotor, brMotor, clMotor, crMotor);
+        this.wheelBaseWidth = wheelBaseWidth;
 
         if (flMotor == null || frMotor == null ||
             blMotor == null || brMotor == null ||
@@ -61,85 +66,46 @@ public class TrcSimpleDrive extends TrcDriveBase
         {
             throw new IllegalArgumentException("All 6 motors must not be null.");
         }
-    }   //TrcSimpleDrive
+    }   //TrcDifferentialDrive
 
     /**
-     * Constructor: Create an instance of a 6-wheel drive base.
+     * Constructor: Creates an instance of a 4-wheel drive base.
      *
-     * @param flMotor specifies the front left motor of the drive base.
-     * @param frMotor specifies the front right motor of the drive base.
-     * @param blMotor specifies the back left motor of the drive base.
-     * @param brMotor specifies the back right motor of the drive base.
-     * @param clMotor specifies the center left motor of a 6-wheel drive base.
-     * @param crMotor specifies the center right motor of a 6-wheel drive base.
-     */
-    public TrcSimpleDrive(
-        TrcMotor flMotor, TrcMotor frMotor, TrcMotor blMotor, TrcMotor brMotor, TrcMotor clMotor, TrcMotor crMotor)
-    {
-        this(null, flMotor, frMotor, blMotor, brMotor, clMotor, crMotor);
-    }   //TrcSimpleDrive
-
-    /**
-     * Constructor: Create an instance of a 4-wheel drive base.
-     *
-     * @param gyro specifies the gyro. If none, it can be set to null.
+     * @param wheelBaseWidth specifies the distance between the left and right wheels in inches.
      * @param flMotor specifies the front left motor of the drive base.
      * @param frMotor specifies the front right motor of the drive base.
      * @param blMotor specifies the back left motor of the drive base.
      * @param brMotor specifies the back right motor of the drive base.
      */
-    public TrcSimpleDrive(
-        TrcGyro gyro, TrcMotor flMotor, TrcMotor frMotor, TrcMotor blMotor, TrcMotor brMotor)
+    public TrcDifferentialDrive(
+        double wheelBaseWidth, TrcMotor flMotor, TrcMotor frMotor, TrcMotor blMotor, TrcMotor brMotor)
     {
-        super(gyro, flMotor, frMotor, blMotor, brMotor);
+        super(flMotor, frMotor, blMotor, brMotor);
+        this.wheelBaseWidth = wheelBaseWidth;
 
         if (flMotor == null || frMotor == null || blMotor == null || brMotor == null)
         {
             throw new IllegalArgumentException("All 4 motors must not be null.");
         }
-    }   //TrcSimpleDrive
+    }   //TrcDifferentialDrive
 
     /**
-     * Constructor: Create an instance of a 4-wheel drive base.
+     * Constructor: Creates an instance of a 2-wheel drive base.
      *
-     * @param flMotor specifies the front left motor of the drive base.
-     * @param frMotor specifies the front right motor of the drive base.
-     * @param blMotor specifies the back left motor of the drive base.
-     * @param brMotor specifies the back right motor of the drive base.
-     */
-    public TrcSimpleDrive(
-        TrcMotor flMotor, TrcMotor frMotor, TrcMotor blMotor, TrcMotor brMotor)
-    {
-        this(null, flMotor, frMotor, blMotor, brMotor);
-    }   //TrcSimpleDrive
-
-    /**
-     * Constructor: Create an instance of a 2-wheel drive base.
-     *
-     * @param gyro specifies the gyro. If none, it can be set to null.
+     * @param wheelBaseWidth specifies the distance between the left and right wheels in inches.
      * @param leftMotor specifies the left motor of the drive base.
      * @param rightMotor specifies the right motor of the drive base.
      */
-    public TrcSimpleDrive(TrcGyro gyro, TrcMotor leftMotor, TrcMotor rightMotor)
+    public TrcDifferentialDrive(double wheelBaseWidth, TrcMotor leftMotor, TrcMotor rightMotor)
     {
-        super(gyro, leftMotor, rightMotor);
+        super(leftMotor, rightMotor);
+        this.wheelBaseWidth = wheelBaseWidth;
 
         if (leftMotor == null || rightMotor == null)
         {
             throw new IllegalArgumentException("All 2 motors must not be null.");
         }
-    }   //TrcSimpleDrive
-
-    /**
-     * Constructor: Create an instance of a 2-wheel drive base.
-     *
-     * @param leftMotor specifies the left motor of the drive base.
-     * @param rightMotor specifies the right motor of the drive base.
-     */
-    public TrcSimpleDrive(TrcMotor leftMotor, TrcMotor rightMotor)
-    {
-        this(null, leftMotor, rightMotor);
-    }   //TrcSimpleDrive
+    }   //TrcDifferentialDrive
 
     /**
      * This method inverts direction of a given motor in the drive train.
@@ -229,65 +195,55 @@ public class TrcSimpleDrive extends TrcDriveBase
     }   //tankDrive
 
     /**
-     * This method is called periodically to calculate the delta between the previous and current motor odometries.
+     * This method creates the object that reads the wheels of a differential drive base for the wheel odometry.
      *
-     * @param prevOdometries specifies the previous motor odometries.
-     * @param currOdometries specifies the current motor odometries.
-     * @return an Odometry object describing the odometry changes since the last update.
+     * @return created object with the WPILib kinematics of the drive base in inches.
      */
     @Override
-    protected Odometry getOdometryDelta(
-        TrcOdometrySensor.Odometry[] prevOdometries, TrcOdometrySensor.Odometry[] currOdometries)
+    protected TrcWheelOdometry.Wheels<?, ?> createWheels()
     {
-        Odometry delta = new Odometry();
+        TrcWheelOdometry.checkDimension("wheelBaseWidth", wheelBaseWidth);
+        // Even motor indices are on the left side (see MotorIndex).
+        return new TrcWheelOdometry.Wheels<>(
+            new DifferentialDriveKinematics(wheelBaseWidth),
+            () -> new DifferentialDriveWheelPositions(averagePosition(0), averagePosition(1)),
+            () -> new DifferentialDriveWheelVelocities(averageVelocity(0), averageVelocity(1)));
+    }   //createWheels
 
-        //
-        // Calculate heading and turn rate using positional info in case we don't have a gyro.
-        // Get the average of all left and right motors separately, since this drivebase may have between 2-6 motors
-        //
-        double lPos = 0.0, rPos = 0.0;
-        double lVel = 0.0, rVel = 0.0;
+    /**
+     * This method returns the average position of the motors on one side of the drive base.
+     *
+     * @param firstIndex specifies 0 for the left side, 1 for the right side.
+     * @return average position in inches.
+     */
+    private double averagePosition(int firstIndex)
+    {
+        double sum = 0.0;
 
-        for (int i = 0; i < currOdometries.length; i++)
+        for (int i = firstIndex; i < motors.length; i += 2)
         {
-            double posDelta = currOdometries[i].currPos - prevOdometries[i].currPos;
-            double vel = currOdometries[i].velocity;
-
-            if (i % 2 == 0)
-            {
-                lPos += posDelta;
-                lVel += vel;
-            }
-            else
-            {
-                rPos += posDelta;
-                rVel += vel;
-            }
+            sum += motors[i].getPosition();
         }
 
-        double motorsPerSide = getNumMotors() / 2.0;
-        lPos /= motorsPerSide;
-        rPos /= motorsPerSide;
-        lVel /= motorsPerSide;
-        rVel /= motorsPerSide;
+        return sum * 2.0 / motors.length;
+    }   //averagePosition
 
-        delta.position.x = (lPos + rPos)/2 * xScale;
-        delta.position.y = 0.0;
+    /**
+     * This method returns the average velocity of the motors on one side of the drive base.
+     *
+     * @param firstIndex specifies 0 for the left side, 1 for the right side.
+     * @return average velocity in inches per second.
+     */
+    private double averageVelocity(int firstIndex)
+    {
+        double sum = 0.0;
 
-        delta.velocity.x = (lVel + rVel)/2 * xScale;
-        delta.velocity.y = 0.0;
-
-        // Counter-clockwise positive: turning left moves the right side forward.
-        delta.position.angle = (rPos - lPos)/2 * angleScale;
-        delta.velocity.angle = (rVel - lVel)/2 * angleScale;
-
-        if (Math.abs(delta.velocity.x) > stallVelThreshold)
+        for (int i = firstIndex; i < motors.length; i += 2)
         {
-            // reset stall start time to current time if drive base has movement.
-            stallStartTime = TrcTimer.getCurrentTime();
+            sum += motors[i].getVelocity();
         }
 
-        return delta;
-    }   //getOdometryDelta
+        return sum * 2.0 / motors.length;
+    }   //averageVelocity
 
-}   //class TrcSimpleDrive
+}   //class TrcDifferentialDrive

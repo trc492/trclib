@@ -22,9 +22,15 @@
 
 package trclib.drivebase;
 
-import org.apache.commons.math3.linear.MatrixUtils;
-import org.apache.commons.math3.linear.RealMatrix;
-import org.apache.commons.math3.linear.RealVector;
+import org.wpilib.drive.DifferentialDrive;
+import org.wpilib.math.estimator.PoseEstimator;
+import org.wpilib.math.geometry.Pose2d;
+import org.wpilib.math.geometry.Twist2d;
+import org.wpilib.math.kinematics.ChassisAccelerations;
+import org.wpilib.math.kinematics.ChassisVelocities;
+import org.wpilib.math.kinematics.Kinematics;
+import org.wpilib.math.linalg.VecBuilder;
+import org.wpilib.math.util.UnitConversions;
 
 import java.util.Arrays;
 import java.util.Stack;
@@ -32,7 +38,6 @@ import java.util.function.DoubleSupplier;
 
 import trclib.controller.TrcPidController;
 import trclib.dataprocessor.TrcUtil;
-import trclib.dataprocessor.TrcWrapValueConverter;
 import trclib.motor.TrcMotor;
 import trclib.motor.TrcMotor.PidParams;
 import trclib.pathdrive.TrcPose2d;
@@ -41,19 +46,17 @@ import trclib.robotcore.TrcEvent;
 import trclib.robotcore.TrcExclusiveSubsystem;
 import trclib.robotcore.TrcRobot;
 import trclib.robotcore.TrcTaskMgr;
-import trclib.sensor.TrcDriveBaseOdometry;
-import trclib.sensor.TrcGyro;
-import trclib.sensor.TrcOdometrySensor;
-import trclib.sensor.TrcOdometryWheels;
 import trclib.timer.TrcTimer;
 
 /**
  * This class implements a platform independent drive base. It is intended to be extended by subclasses that
- * implements different drive base configurations (e.g. SimpleDriveBase, MecanumDriveBase and SwerveDriveBase).
+ * implements different drive base configurations (e.g. TrcDifferentialDrive, TrcMecanumDrive and
+ * TrcSwerveDrive).
  * The subclasses must provide the tankDrive method and optionally overriding holonomicDrive method if it support it.
- * If the subclass does support holonomic drive, it should override the supportsHolonomicDrive method. It must also
- * provide the getOdometryDelta method where it will calculate the drive base position and velocity info according to
- * sensors such as encoders and gyro.
+ * If the subclass does support holonomic drive, it should override the supportsHolonomicDrive method.
+ * <p>
+ * The drive base keeps track of the robot's field position with an odometry driver (see setDriveBaseOdometry), which
+ * tells it how the robot moved, and the WPILib pose estimator, which blends in robot poses from vision.
  * <p>
  * Coordinates follow the WPILib convention: robot X forward, Y left, rotation counter-clockwise positive; field
  * origin at the field center, X toward the blue alliance wall, Y left of a red driver facing blue, heading 0 along X
@@ -94,7 +97,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         public static final double DEF_ENCODER_FAULT_MOVING_RATIO = 0.25;
 
         public double maxWheelVelocity;
-        public Double wheelPosScale = null;
         public TrcPidController.PidCoefficients pidCoeffs = new TrcPidController.PidCoefficients(0.0, 0.0, 0.0);
         public TrcPidController.FFCoefficients ffCoeffs = null;
         public boolean voltageGainEnabled = true;
@@ -130,7 +132,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         public String toString()
         {
             return "maxWheelVel=" + maxWheelVelocity +
-                   ",wheelPosScale=" + wheelPosScale +
                    ",pidCoeffs=" + pidCoeffs +
                    ",ffCoeffs=" + ffCoeffs +
                    ",voltageGain=" + voltageGainEnabled +
@@ -138,19 +139,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
                    ",encFault=(" + encoderFaultTimeout + "s," + encoderFaultPower + "," + encoderFaultVelocity +
                    "," + encoderFaultMovingVelocity + ")";
         }   //toString
-
-        /**
-         * This method sets the drive wheel position scale. It is set on the drive motors so that wheel velocities
-         * are in scaled units (e.g. inches per second). Not needed if the drive motors are already scaled.
-         *
-         * @param wheelPosScale specifies the wheel travel per encoder count (e.g. inches per count).
-         * @return this object for chaining.
-         */
-        public DriveVelocityParams setWheelPosScale(double wheelPosScale)
-        {
-            this.wheelPosScale = wheelPosScale;
-            return this;
-        }   //setWheelPosScale
 
         /**
          * This method sets the wheel velocity PID coefficients (normally kP only).
@@ -369,13 +357,10 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         }   //setMotionProfileParams
     }   //class BaseParams
 
-    //
-    // If true, the change in pose is a twist, and is applied to the current pose using a non-zero curvature
-    // (non-zero rotation velocity).
-    // If false, use zero curvature (assume path is a bunch of straight lines). This is less accurate.
-    //
-    private static final boolean USE_CURVED_PATH = true;
-    private static final boolean SYNC_GYRO_DATA = false;
+    // Standard deviations of the odometry for the pose estimator, larger for less trust. The trust in vision is given
+    // with each vision pose.
+    private static final double ODOMETRY_POS_STD_DEV = 2.0;             //in inches
+    private static final double ODOMETRY_HEADING_STD_DEV = 2.0;         //in degrees
 
     /**
      * This enum specifies all the drive orientation modes:
@@ -411,16 +396,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         }   //nextDriveOrientation
 
     }   //enum DriveOrientation
-
-    /**
-     * This specifies the type of Drive Base Odometry is in use.
-     */
-    public enum OdometryType
-    {
-        MotorOdometry,
-        OdometryWheels,
-        AbsoluteOdometry    //e.g. SparkFun OTOS or GoBilda Pinpoint Odometry
-    }   //enum OdometryType
 
     /**
      * This class implements the drive base odometry. It consists of the position as well as velocity info in all
@@ -512,20 +487,110 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //class Odometry
 
     /**
-     * This class stores the states of all motors of the drivebase. This is used for calculating the drive base
-     * odometry.
+     * This class holds the pose of the odometry driver. The WPILib pose estimator needs an object it can copy into.
      */
-    protected static class MotorsState
+    private static class DevicePose
     {
-        TrcOdometrySensor.Odometry[] prevMotorOdometries;
-        TrcOdometrySensor.Odometry[] currMotorOdometries;
+        Pose2d pose;
 
-        public String toString()
+        /**
+         * Constructor: Creates an instance of the object.
+         *
+         * @param pose specifies the pose of the odometry driver.
+         */
+        DevicePose(Pose2d pose)
         {
-            return "odometry" + Arrays.toString(currMotorOdometries);
-        }   //toString
+            this.pose = pose;
+        }   //DevicePose
 
-    }   //class MotorsState
+    }   //class DevicePose
+
+    /**
+     * This class lets the WPILib pose estimator, which is made for wheel positions, use the pose of an odometry
+     * driver instead: the robot moved by the difference of two poses.
+     */
+    private static class DevicePoseKinematics implements Kinematics<DevicePose, Void, Void>
+    {
+        /**
+         * This method returns the robot movement between two poses of the odometry driver.
+         *
+         * @param start specifies the pose at the start.
+         * @param end specifies the pose at the end.
+         * @return robot movement in the robot frame.
+         */
+        @Override
+        public Twist2d toTwist2d(DevicePose start, DevicePose end)
+        {
+            return end.pose.minus(start.pose).log();
+        }   //toTwist2d
+
+        /**
+         * This method returns a copy of the given pose.
+         *
+         * @param pose specifies the pose to be copied.
+         * @return copy of the pose.
+         */
+        @Override
+        public DevicePose copy(DevicePose pose)
+        {
+            return new DevicePose(pose.pose);
+        }   //copy
+
+        /**
+         * This method copies a pose into another one.
+         *
+         * @param pose specifies the pose to be copied.
+         * @param output specifies the pose to be overwritten.
+         */
+        @Override
+        public void copyInto(DevicePose pose, DevicePose output)
+        {
+            output.pose = pose.pose;
+        }   //copyInto
+
+        /**
+         * This method returns a pose between two poses.
+         *
+         * @param start specifies the pose at the start.
+         * @param end specifies the pose at the end.
+         * @param t specifies how far between them, 0.0 to 1.0.
+         * @return interpolated pose.
+         */
+        @Override
+        public DevicePose interpolate(DevicePose start, DevicePose end, double t)
+        {
+            return new DevicePose(start.pose.interpolate(end.pose, t));
+        }   //interpolate
+
+        //
+        // The pose estimator doesn't use the following methods, there are no wheels here.
+        //
+
+        @Override
+        public ChassisVelocities toChassisVelocities(Void wheelVelocities)
+        {
+            throw new UnsupportedOperationException("No wheels.");
+        }   //toChassisVelocities
+
+        @Override
+        public Void toWheelVelocities(ChassisVelocities chassisVelocities)
+        {
+            throw new UnsupportedOperationException("No wheels.");
+        }   //toWheelVelocities
+
+        @Override
+        public ChassisAccelerations toChassisAccelerations(Void wheelAccelerations)
+        {
+            throw new UnsupportedOperationException("No wheels.");
+        }   //toChassisAccelerations
+
+        @Override
+        public Void toWheelAccelerations(ChassisAccelerations chassisAccelerations)
+        {
+            throw new UnsupportedOperationException("No wheels.");
+        }   //toWheelAccelerations
+
+    }   //class DevicePoseKinematics
 
     /**
      * This method implements tank drive where leftPower controls the left motors and right power controls the right
@@ -543,26 +608,19 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         String owner, double leftPower, double rightPower, boolean inverted, double driveTime, TrcEvent event);
 
     /**
-     * This method is called periodically to calculate the delta between the previous and current motor odometries.
+     * This method creates the object that reads the wheels of this type of drive base for the wheel odometry (see
+     * TrcWheelOdometry).
      *
-     * @param prevOdometries specifies the previous motor odometries.
-     * @param currOdometries specifies the current motor odometries.
-     * @return an Odometry object describing the odometry changes since the last update.
+     * @return created object with the WPILib kinematics of the drive base in inches.
      */
-    protected abstract Odometry getOdometryDelta(
-        TrcOdometrySensor.Odometry[] prevOdometries, TrcOdometrySensor.Odometry[] currOdometries);
-
-    private static final double DEF_SENSITIVITY = 0.5;
+    protected abstract TrcWheelOdometry.Wheels<?, ?> createWheels();
 
     public final TrcDbgTrace tracer;
-    protected final TrcGyro gyro;
     protected final TrcMotor[] motors;
     protected final Odometry odometry;
-    private final MotorsState motorsState;
     private final TrcTimer driveTimer;
     private TrcEvent driveTimerEvent = null;
     private final TrcTaskMgr.TaskObject odometryTaskObj;
-    protected double xScale, yScale, angleScale;
     private final Stack<Odometry> referenceOdometryStack = new Stack<>();
     private DriveOrientation driveOrientation = DriveOrientation.Robot;
     private double fieldForwardHeading;
@@ -570,11 +628,18 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     private String driveOwner = null;
     protected double stallStartTime = 0.0;
     protected double stallVelThreshold = 0.0;
-    private OdometryType odometryType = OdometryType.MotorOdometry;
-    private TrcOdometryWheels odometryWheels = null;
-    private TrcDriveBaseOdometry absoluteOdometry = null;
-    private TrcWrapValueConverter absOdoHeadingWrapConverter = null;
-    private double sensitivity = DEF_SENSITIVITY;
+    // Odometry driver, null if the drive base has none.
+    private TrcDriveBaseOdometry driveBaseOdometry = null;
+    // Pose of the odometry driver at the last update.
+    private final DevicePose devicePose = new DevicePose(new Pose2d());
+    // Keeps the field position (guarded by odometry). Only its heading wraps at 180 degrees, see updateFieldPosition.
+    private final PoseEstimator<DevicePose> poseEstimator;
+    // True if the next odometry update starts at the pose of the odometry driver without moving the field position.
+    private boolean odometryStarting = true;
+    // Time of the first odometry update after the field position was set, corrected or reset. Until then, the time it
+    // was set.
+    private double poseSetTime = 0.0;
+    private boolean poseJustSet = false;
     // Drive wheel velocity control.
     private final Object velocityControlLock = new Object();
     private DriveVelocityParams velocityParams = null;
@@ -592,48 +657,32 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     private double yTippingTolerance = 0.0;
     private boolean antiTippingEnabled = false;
     private Odometry referenceOdometry = null;
-    private boolean synchronizeOdometries = false;
 
     /**
-     * Constructor: Create an instance of the object.
+     * Constructor: Creates an instance of the object.
      *
-     * @param gyro   specifies the gyro. If none, it can be set to null.
      * @param motors specifies the array of motors in the drive base.
      */
-    public TrcDriveBase(TrcGyro gyro, TrcMotor... motors)
+    public TrcDriveBase(TrcMotor... motors)
     {
         this.tracer = new TrcDbgTrace();
-        this.gyro = gyro;
         this.motors = motors;
 
         odometry = new Odometry();
-        motorsState = new MotorsState();
-        motorsState.prevMotorOdometries = new TrcOdometrySensor.Odometry[motors.length];
-        motorsState.currMotorOdometries = new TrcOdometrySensor.Odometry[motors.length];
-        for (int i = 0; i < motors.length; i++)
-        {
-            motorsState.prevMotorOdometries[i] = null;
-            motorsState.currMotorOdometries[i] = new TrcOdometrySensor.Odometry(motors[i]);
-        }
-        resetOdometry(true, true, true);
+        double posStdDev = UnitConversions.inchesToMeters(ODOMETRY_POS_STD_DEV);
+        poseEstimator = new PoseEstimator<>(
+            new org.wpilib.math.kinematics.Odometry<>(
+                new DevicePoseKinematics(), devicePose.pose.getRotation(), devicePose, new Pose2d()),
+            VecBuilder.fill(posStdDev, posStdDev, Math.toRadians(ODOMETRY_HEADING_STD_DEV)),
+            // Every vision pose comes with its own (see fuseVisionPose).
+            VecBuilder.fill(posStdDev, posStdDev, Math.toRadians(ODOMETRY_HEADING_STD_DEV)));
         driveTimer = new TrcTimer(moduleName + ".driveTimer");
 
         odometryTaskObj = TrcTaskMgr.createTask(moduleName + ".odometryTask", this::odometryTask);
         TrcTaskMgr.TaskObject stopTaskObj = TrcTaskMgr.createTask(moduleName + ".stopTask", this::stopTask);
         stopTaskObj.registerTask(TrcTaskMgr.TaskType.STOP_TASK);
 
-        xScale = yScale = angleScale = 1.0;
         fieldForwardHeading = getHeading();
-    }   //TrcDriveBase
-
-    /**
-     * Constructor: Create an instance of the object.
-     *
-     * @param motors specifies the array of motors in the drive base.
-     */
-    public TrcDriveBase(TrcMotor... motors)
-    {
-        this(null, motors);
     }   //TrcDriveBase
 
     /**
@@ -776,81 +825,46 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //getDriveGyroAngle
 
     /**
-     * This method checks if synchronize odometries is enabled.
+     * This method sets the odometry driver, which tells the drive base how the robot moves. The field position doesn't
+     * change.
      *
-     * @return true if it is enabled, false if it is disabled.
+     * @param driveBaseOdometry specifies the odometry driver (e.g. TrcWheelOdometry), null if none.
      */
-    public boolean isSynchronizeOdometriesEnabled()
+    public void setDriveBaseOdometry(TrcDriveBaseOdometry driveBaseOdometry)
     {
         synchronized (odometry)
         {
-            return synchronizeOdometries;
+            this.driveBaseOdometry = driveBaseOdometry;
+            odometryStarting = true;
         }
-    }   //isSynchronizeOdometriesEnabled
+    }   //setDriveBaseOdometry
 
     /**
-     * This method enables/disables synchronize odometries.
-     *
-     * @param synchronizeOdometries specifies true to enable, false to disable.
-     */
-    public void setSynchronizeOdometriesEnabled(boolean synchronizeOdometries)
-    {
-        synchronized (odometry)
-        {
-            this.synchronizeOdometries = synchronizeOdometries;
-        }
-    }   //setSynchronizeOdometriesEnabled
-
-    /**
-     * This method enables/disables drive motor odometry.
-     *
-     * @param enabled specifies true to enable drive motor odometry, false to disable.
-     * @param resetHardware specifies true to also reset motor encoder when enabling, false otherwise.
-     */
-    private void setMotorOdometryEnabled(boolean enabled, boolean resetHardware)
-    {
-        if (odometryType == OdometryType.MotorOdometry)
-        {
-            for (TrcMotor motor : motors)
-            {
-                motor.setOdometryEnabled(enabled, enabled, resetHardware);
-            }
-        }
-    }   //setMotorOdometryEnabled
-
-    /**
-     * This method is called to enable/disable the odometry task that keeps track of the robot position and orientation.
-     *
-     * @param enabled specifies true to enable, false to disable.
-     * @param resetHardware specifies true to reset odometry hardware, false otherwise. This is only applicable when
-     *        enabling odometry, not used when disabling.
-     */
-    public void setOdometryEnabled(boolean enabled, boolean resetHardware)
-    {
-        tracer.traceDebug(moduleName, "enabled=" + enabled + ",resetHW=" + resetHardware);
-        if (enabled)
-        {
-            setMotorOdometryEnabled(true, resetHardware);
-            // We already reset position odometry when enabling motor odometry, so don't do it twice.
-            // But we do need to reset heading odometry.
-            resetOdometry(false, true, resetHardware);
-            odometryTaskObj.registerTask(TrcTaskMgr.TaskType.INPUT_TASK);
-        }
-        else
-        {
-            odometryTaskObj.unregisterTask();
-            setMotorOdometryEnabled(false, false);
-        }
-    }   //setOdometryEnabled
-
-    /**
-     * This method is called to enable/disable the odometry task that keeps track of the robot position and orientation.
+     * This method enables/disables the odometry task that keeps track of the robot position and orientation. Enabling
+     * it resets the field position to zero. The robot's movement while it was disabled is not known.
      *
      * @param enabled specifies true to enable, false to disable.
      */
     public void setOdometryEnabled(boolean enabled)
     {
-        setOdometryEnabled(enabled, false);
+        tracer.traceDebug(moduleName, "enabled=" + enabled);
+        if (enabled)
+        {
+            if (driveBaseOdometry == null)
+            {
+                tracer.traceWarn(moduleName, "There is no odometry driver, the robot position will not be updated.");
+            }
+            synchronized (odometry)
+            {
+                resetOdometry();
+                odometryStarting = true;
+            }
+            odometryTaskObj.registerTask(TrcTaskMgr.TaskType.INPUT_TASK);
+        }
+        else
+        {
+            odometryTaskObj.unregisterTask();
+        }
     }   //setOdometryEnabled
 
     /**
@@ -868,20 +882,33 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //getFieldPosition
 
     /**
-     * This method returns the robot velocity in reference to the robot frame.
+     * This method returns the robot velocity in the field frame.
      *
-     * @return a copy of the robot velocity relative to the robot frame.
+     * @return a copy of the robot velocity along the field X and Y axes and the turn rate.
      */
-    public TrcPose2d getRobotVelocity()
+    public TrcPose2d getFieldVelocity()
     {
         synchronized (odometry)
         {
             return odometry.velocity.clone();
         }
+    }   //getFieldVelocity
+
+    /**
+     * This method returns the robot velocity in the robot frame.
+     *
+     * @return robot velocity forward (X) and left (Y) and the turn rate.
+     */
+    public TrcPose2d getRobotVelocity()
+    {
+        synchronized (odometry)
+        {
+            return odometry.velocity.rotate(-odometry.position.angle);
+        }
     }   //getRobotVelocity
 
     /**
-     * This method returns the robot acceleration from odometry.
+     * This method returns the robot acceleration in the field frame.
      *
      * @return a copy of the robot acceleration.
      */
@@ -906,15 +933,12 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         {
             if (positionOnly)
             {
-                // Setting position only, so restore the current robot heading.
-                pose.angle = getHeading();
+                // Setting position only, so keep the current robot heading. Don't change the caller's pose.
+                pose = new TrcPose2d(pose.x, pose.y, getHeading());
             }
             resetOdometry();
             odometry.setPositionAs(pose);
-            if (absoluteOdometry != null)
-            {
-                absoluteOdometry.setPosition(pose);
-            }
+            poseEstimator.resetPose(pose.toPose2d());
         }
     }   //setFieldPosition
 
@@ -928,6 +952,126 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     {
         setFieldPosition(pose, false);
     }   //setFieldPosition
+
+    /**
+     * This method corrects the robot's absolute field position, for example with a pose from vision while the robot is
+     * driving. Unlike setFieldPosition, it doesn't reset the odometry: the velocity and the reference odometry of a
+     * running path are kept.
+     *
+     * @param pose specifies the absolute position of the robot relative to the field origin.
+     * @param positionOnly specifies true to correct the position only but not heading, false to also correct heading.
+     */
+    public void correctFieldPosition(TrcPose2d pose, boolean positionOnly)
+    {
+        synchronized (odometry)
+        {
+            // The odometry heading is continuous: correct it by the difference to keep its full turns.
+            double headingError = positionOnly? 0.0: TrcUtil.normalizeAngle(pose.angle - odometry.position.angle);
+
+            odometry.position.x = pose.x;
+            odometry.position.y = pose.y;
+            odometry.position.angle += headingError;
+            poseEstimator.resetPose(odometry.position.toPose2d());
+            startPoseSetTime();
+        }
+    }   //correctFieldPosition
+
+    /**
+     * This method starts the time since when the robot's movement is known. It must be called when the field position
+     * is set, corrected or reset, because the poses before that can't be compared with the ones after it.
+     */
+    private void startPoseSetTime()
+    {
+        poseSetTime = TrcTimer.getCurrentTime();
+        poseJustSet = true;
+    }   //startPoseSetTime
+
+    /**
+     * This method checks if a pose measured at a past time can be compared with the current pose: the field position
+     * must not have been set or corrected since then. For example, a camera frame taken before the pose was corrected
+     * can't be used to correct it again, because the robot's movement since the frame is not known.
+     *
+     * @param timestamp specifies the time in seconds (TrcTimer.getCurrentTime).
+     * @return true if the field position was not set since that time, false otherwise.
+     */
+    public boolean isFieldPositionKnownAt(double timestamp)
+    {
+        synchronized (odometry)
+        {
+            return timestamp >= poseSetTime;
+        }
+    }   //isFieldPositionKnownAt
+
+    /**
+     * This method returns the robot's absolute field position at a past time. If it is older than what the pose
+     * estimator remembers (1.5 seconds), the oldest one is returned.
+     *
+     * @param timestamp specifies the time in seconds (TrcTimer.getCurrentTime).
+     * @return robot pose at that time, the current pose if there was no odometry update since the pose was set.
+     */
+    public TrcPose2d getFieldPositionAt(double timestamp)
+    {
+        synchronized (odometry)
+        {
+            return poseEstimator.sampleAt(timestamp).map(TrcPose2d::fromPose2d).orElseGet(odometry.position::clone);
+        }
+    }   //getFieldPositionAt
+
+    /**
+     * This method advances a robot pose measured at a past time (e.g. from a camera frame) to the current time by
+     * adding the robot's movement since then.
+     *
+     * @param pose specifies the measured robot field pose.
+     * @param timestamp specifies the time it was measured in seconds (TrcTimer.getCurrentTime).
+     * @return robot field pose at the current time according to the measurement.
+     */
+    public TrcPose2d advanceToCurrentTime(TrcPose2d pose, double timestamp)
+    {
+        synchronized (odometry)
+        {
+            TrcPose2d movement = odometry.position.relativeTo(getFieldPositionAt(timestamp));
+            // The past pose may not have the full turns of the odometry heading.
+            movement.angle = TrcUtil.normalizeAngle(movement.angle);
+
+            return pose.addRelativePose(movement);
+        }
+    }   //advanceToCurrentTime
+
+    /**
+     * This method blends a robot pose measured by vision into the field position, so an error is removed gradually over
+     * several measurements. It should not be called with a time for which isFieldPositionKnownAt is false.
+     *
+     * @param pose specifies the robot field pose at frame time in inches and degrees.
+     * @param timestamp specifies the time the frame was captured in seconds (TrcTimer.getCurrentTime).
+     * @param posStdDev specifies the standard deviation of the position in inches (larger for less trust).
+     * @param headingStdDev specifies the standard deviation of the heading in degrees, infinity to ignore it.
+     */
+    public void fuseVisionPose(TrcPose2d pose, double timestamp, double posStdDev, double headingStdDev)
+    {
+        double posStdDevMeters = UnitConversions.inchesToMeters(posStdDev);
+
+        synchronized (odometry)
+        {
+            poseEstimator.addVisionMeasurement(
+                pose.toPose2d(), timestamp,
+                VecBuilder.fill(posStdDevMeters, posStdDevMeters, Math.toRadians(headingStdDev)));
+            updateFieldPosition();
+        }
+    }   //fuseVisionPose
+
+    /**
+     * This method updates the field position from the pose estimator. The caller must have the odometry lock. The
+     * heading of the pose estimator wraps at 180 degrees, the one of the field position doesn't because turn PID
+     * control needs a continuous heading.
+     */
+    private void updateFieldPosition()
+    {
+        Pose2d pose = poseEstimator.getEstimatedPosition();
+
+        odometry.position.x = UnitConversions.metersToInches(pose.getX());
+        odometry.position.y = UnitConversions.metersToInches(pose.getY());
+        odometry.position.angle += TrcUtil.normalizeAngle(pose.getRotation().getDegrees() - odometry.position.angle);
+    }   //updateFieldPosition
 
     /**
      * This method returns the robot position relative to <code>pose</code>.
@@ -1005,7 +1149,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         synchronized (odometry)
         {
             return referenceOdometry == null ?
-                    getRobotVelocity() :
+                    getFieldVelocity() :
                     getVelocityRelativeTo(referenceOdometry.velocity, referenceOdometry.position.angle);
         }
     }   //getRelativeVelocity
@@ -1090,52 +1234,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //popReferenceOdometry
 
     /**
-     * This method sets the position scales. The raw position from the encoder is in encoder counts. By setting the
-     * scale factor, one could make getPosition to return unit in inches, for example.
-     *
-     * @param xScale   specifies the X (forward) position scale.
-     * @param yScale   specifies the Y (left) position scale.
-     * @param angleScale specifies the angle scale.
-     */
-    public void setOdometryScales(double xScale, double yScale, double angleScale)
-    {
-        synchronized (odometry)
-        {
-            this.xScale = xScale;
-            this.yScale = yScale;
-            this.angleScale = angleScale;
-
-            if (odometryWheels != null)
-            {
-                odometryWheels.setOdometryScales(xScale, yScale, angleScale);
-            }
-        }
-    }   //setOdometryScales
-
-    /**
-     * This method sets the position scales. The raw position from the encoder is in encoder counts. By setting the
-     * scale factor, one could make getPosition to return unit in inches, for example.
-     *
-     * @param xScale specifies the X (forward) position scale.
-     * @param yScale specifies the Y (left) position scale.
-     */
-    public void setOdometryScales(double xScale, double yScale)
-    {
-        setOdometryScales(xScale, yScale, 1.0);
-    }   //setOdometryScales
-
-    /**
-     * This method sets the position scales. The raw position from the encoder is in encoder counts. By setting the
-     * scale factor, one could make getPosition to return unit in inches, for example.
-     *
-     * @param xScale specifies the X (forward) position scale.
-     */
-    public void setOdometryScales(double xScale)
-    {
-        setOdometryScales(xScale, 1.0, 1.0);
-    }   //setOdometryScales
-
-    /**
      * This method returns the X position in scaled unit.
      *
      * @return X position.
@@ -1156,8 +1254,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //getYPosition
 
     /**
-     * This method returns the heading of the drive base in degrees. If there is a gyro, the gyro heading is returned,
-     * otherwise it returns the rotation position by using the encoders.
+     * This method returns the field heading of the drive base in degrees. It is continuous, it doesn't wrap around.
      *
      * @return drive base heading.
      */
@@ -1203,175 +1300,22 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //getTurnRate
 
     /**
-     * This method resets the drive base odometry. This includes the motor encoders, drive base position, velocity and
-     * gyro heading.
-     *
-     * @param resetPositionOdometry  specifies true for resetting position odometry, false otherwise.
-     * @param resetHeadingOdometry specifies true to also reset the heading odometry, false otherwise.
-     * @param resetHardware specifies true to do a hardware reset, false to do a soft reset.
-     */
-    public void resetOdometry(boolean resetPositionOdometry, boolean resetHeadingOdometry, boolean resetHardware)
-    {
-        tracer.traceDebug(
-            moduleName,
-            "resetPosOd=" + resetPositionOdometry +
-            ", resetHeadingOd=" + resetHeadingOdometry +
-            ", resetHardware=" + resetHardware);
-        synchronized (odometry)
-        {
-            clearReferenceOdometry();
-
-            if (odometryWheels != null)
-            {
-                odometryWheels.resetOdometry(resetPositionOdometry, resetHeadingOdometry, resetHardware);
-            }
-            else if (absoluteOdometry != null)
-            {
-                absoluteOdometry.reset();
-                if (absOdoHeadingWrapConverter != null)
-                {
-                    absOdoHeadingWrapConverter.resetConverter();
-                }
-            }
-            else
-            {
-                for (int i = 0; i < motors.length; i++)
-                {
-                    if (resetPositionOdometry)
-                    {
-                        motors[i].resetOdometry(resetHardware);
-                    }
-                    motorsState.prevMotorOdometries[i] = null;
-                    motorsState.currMotorOdometries[i].prevTimestamp
-                        = motorsState.currMotorOdometries[i].currTimestamp
-                        = TrcTimer.getCurrentTime();
-                    motorsState.currMotorOdometries[i].prevPos
-                        = motorsState.currMotorOdometries[i].currPos
-                        = motorsState.currMotorOdometries[i].velocity = 0.0;
-                }
-
-                if (resetHeadingOdometry)
-                {
-                    if (gyro != null)
-                    {
-                        gyro.resetOdometry(resetHardware);
-                    }
-                    odometry.position.angle = odometry.velocity.angle = 0.0;
-                }
-            }
-
-            odometry.position.x = odometry.position.y = 0.0;
-            odometry.velocity.x = odometry.velocity.y = 0.0;
-        }
-    }   //resetOdometry
-
-    /**
-     * This method resets the drive base odometry. This includes the motor encoders, drive base position, velocity and
-     * gyro heading.
-     *
-     * @param resetHardware specifies true for resetting hardware position, false for resetting software position.
-     */
-    public void resetOdometry(boolean resetHardware)
-    {
-        resetOdometry(true, true, resetHardware);
-    }   //resetOdometry
-
-    /**
-     * This method resets the drive base odometry. This includes the motor encoders, drive base position, velocity and
-     * gyro heading.
+     * This method resets the field position (including the heading) and the velocity to zero and clears the reference
+     * odometry.
      */
     public void resetOdometry()
     {
-        resetOdometry(true, true, false);
+        tracer.traceDebug(moduleName, "Reset odometry.");
+        synchronized (odometry)
+        {
+            clearReferenceOdometry();
+            odometry.setPositionAs(new TrcPose2d());
+            odometry.setVelocityAs(new TrcPose2d());
+            odometry.setAccelerationAs(new TrcPose2d());
+            poseEstimator.resetPose(new Pose2d());
+            startPoseSetTime();
+        }
     }   //resetOdometry
-
-    /**
-     * This method sets the built-in motor odometry as the drive base's odometry device.
-     *
-     * @param resetHardware specifies true for resetting hardware position, false for resetting software position.
-     */
-    public void setDriveBaseOdometry(boolean resetHardware)
-    {
-        synchronized (odometry)
-        {
-            // Disabling motor odometry if it was active before.
-            setMotorOdometryEnabled(true, resetHardware);
-            this.odometryWheels = null;
-            this.absoluteOdometry = null;
-            this.absOdoHeadingWrapConverter = null;
-            this.odometryType = OdometryType.MotorOdometry;
-        }
-    }   //setDriveBaseOdometry
-
-    /**
-     * This method sets the given odometry device as the drive base's odometry device overriding the built-in odometry.
-     *
-     * @param odometryWheels specifies the odometry wheels as the drive base odometry device.
-     */
-    public void setDriveBaseOdometry(TrcOdometryWheels odometryWheels)
-    {
-        synchronized (odometry)
-        {
-            // Disabling motor odometry if it was active before.
-            setMotorOdometryEnabled(false, false);
-            this.odometryWheels = odometryWheels;
-            this.absoluteOdometry = null;
-            this.absOdoHeadingWrapConverter = null;
-            this.odometryType = OdometryType.OdometryWheels;
-        }
-    }   //setDriveBaseOdometry
-
-    /**
-     * This method sets the given odometry device as the drive base's odometry device overriding the built-in odometry.
-     *
-     * @param absoluteOdometry specifies the drive base absolute odometry device.
-     * @param headingWrapRangeLow specifies the low value of the heading wrap range, can be null if no wrapping.
-     * @param headingWrapRangeHigh specifies the high value of the heading wrap range, can be null if no wrapping.
-     */
-    public void setDriveBaseOdometry(
-        TrcDriveBaseOdometry absoluteOdometry, Double headingWrapRangeLow, Double headingWrapRangeHigh)
-    {
-        synchronized (odometry)
-        {
-            // Disabling motor odometry if it was active before.
-            setMotorOdometryEnabled(false, false);
-            this.odometryWheels = null;
-            this.absoluteOdometry = absoluteOdometry;
-            if (headingWrapRangeLow != null && headingWrapRangeHigh != null)
-            {
-                absOdoHeadingWrapConverter = new TrcWrapValueConverter(
-                    moduleName + ".absOdoHeadingWrap", ()->{return absoluteOdometry.getPosition().angle;},
-                    headingWrapRangeLow, headingWrapRangeHigh);
-                absOdoHeadingWrapConverter.setTaskEnabled(true);
-            }
-            else
-            {
-                absOdoHeadingWrapConverter = null;
-            }
-            this.odometryType = OdometryType.AbsoluteOdometry;
-        }
-    }   //setDriveBaseOdometry
-
-    /**
-     * This method is called to print the state info of all motors on the drive base for debugging purpose.
-     */
-    public void printMotorsState()
-    {
-        synchronized (odometry)
-        {
-            tracer.traceInfo(moduleName, "motorsState=" + motorsState);
-        }
-    }   //printMotorsState
-
-    /**
-     * This method sets the sensitivity for the drive() method.
-     *
-     * @param sensitivity specifies the sensitivity value.
-     */
-    public void setSensitivity(double sensitivity)
-    {
-        this.sensitivity = sensitivity;
-    }   //setSensitivity
 
     /**
      * This method enables/disables GyroAssist driving. When enabled, it maintains the robot heading to the current
@@ -1557,9 +1501,10 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //getNumMotors
 
     /**
-     * This method sets up drive wheel velocity control: every drive motor gets the velocity PID parameters (and the
-     * wheel position scale if given), and velocity control is enabled. From then on, the drive methods command each
-     * wheel a velocity of wheel power times maxWheelVelocity instead of a power.
+     * This method sets up drive wheel velocity control: every drive motor gets the velocity PID parameters, and
+     * velocity control is enabled. From then on, the drive methods command each wheel a velocity of wheel power times
+     * maxWheelVelocity instead of a power. The drive motors must already be scaled to the unit of maxWheelVelocity
+     * (see TrcMotor.setPositionSensorScaleAndOffset).
      *
      * @param params specifies the drive wheel velocity control parameters.
      */
@@ -1573,10 +1518,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
                                .setVoltageGainEnabled(params.voltageGainEnabled)
                                .setPidControlParams(params.softwarePidEnabled),
                 null);
-            if (params.wheelPosScale != null)
-            {
-                motor.setPositionSensorScaleAndOffset(params.wheelPosScale, 0.0);
-            }
         }
 
         synchronized (velocityControlLock)
@@ -1886,17 +1827,13 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     /**
      * This method drives the motors at "magnitude" and "curve". Both magnitude and curve are -1.0 to +1.0 values,
      * where 0.0 represents stopped and not turning. curve greater than 0 will turn left and curve less than 0 will
-     * turn right (counter-clockwise positive, as WPILib). The algorithm for steering provides a constant turn radius
-     * for any normal speed range, both forward and backward. Increasing sensitivity causes sharper turns for fixed
-     * values of curve.
+     * turn right (counter-clockwise positive, as WPILib). The turn radius for a given curve is the same
+     * at any speed, forward and backward (WPILib DifferentialDrive.curvatureDriveIK).
      *
      * @param owner     specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                  ownership aware.
-     * @param magnitude specifies the speed setting for the outside wheel in a turn, forward or backwards, +1 to -1.
-     * @param curve     specifies the rate of turn, constant for different forward speeds. Set curve greater than 0 for
-     *                  left turn or curve less than 0 for right turn. Set curve = e^(-r/w) to get a turn radius r
-     *                  for wheel base w of your robot. Conversely, turn radius r = -ln(curve)*w for a given value of
-     *                  curve and wheel base w.
+     * @param magnitude specifies the speed of the robot, forward or backwards, +1 to -1.
+     * @param curve     specifies how sharp the turn is, greater than 0 for left, less than 0 for right.
      * @param inverted  specifies true to invert control (i.e. robot front becomes robot back).
      * @param driveTime specifies the amount of time in seconds after which the drive base will stop.
      * @param event     specifies the event to signal when driveTime has expired, can be null if not provided.
@@ -1904,9 +1841,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     public void curveDrive(
         String owner, double magnitude, double curve, boolean inverted, double driveTime, TrcEvent event)
     {
-        double leftOutput;
-        double rightOutput;
-
         tracer.traceDebug(
             moduleName,
             "owner=" + owner +
@@ -1917,52 +1851,22 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             ",event=" + event);
         if (validateOwnership(owner))
         {
-            if (curve > 0.0)
-            {
-                double value = Math.log(curve);
-                double ratio = (value - sensitivity) / (value + sensitivity);
-                if (ratio == 0.0)
-                {
-                    ratio = 0.0000000001;
-                }
-                leftOutput = magnitude / ratio;
-                rightOutput = magnitude;
-            }
-            else if (curve < 0.0)
-            {
-                double value = Math.log(-curve);
-                double ratio = (value - sensitivity) / (value + sensitivity);
-                if (ratio == 0.0)
-                {
-                    ratio = 0.0000000001;
-                }
-                leftOutput = magnitude;
-                rightOutput = magnitude / ratio;
-            }
-            else
-            {
-                leftOutput = magnitude;
-                rightOutput = magnitude;
-            }
-
-            tankDrive(owner, leftOutput, rightOutput, inverted, driveTime, event);
+            DifferentialDrive.WheelVelocities wheelPowers =
+                DifferentialDrive.curvatureDriveIK(magnitude, curve, false);
+            tankDrive(owner, wheelPowers.left, wheelPowers.right, inverted, driveTime, event);
         }
     }   //curveDrive
 
     /**
      * This method drives the motors at "magnitude" and "curve". Both magnitude and curve are -1.0 to +1.0 values,
      * where 0.0 represents stopped and not turning. curve greater than 0 will turn left and curve less than 0 will
-     * turn right (counter-clockwise positive, as WPILib). The algorithm for steering provides a constant turn radius
-     * for any normal speed range, both forward and backward. Increasing sensitivity causes sharper turns for fixed
-     * values of curve.
+     * turn right (counter-clockwise positive, as WPILib). The turn radius for a given curve is the same
+     * at any speed, forward and backward (WPILib DifferentialDrive.curvatureDriveIK).
      *
      * @param owner     specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                  ownership aware.
-     * @param magnitude specifies the speed setting for the outside wheel in a turn, forward or backwards, +1 to -1.
-     * @param curve     specifies the rate of turn, constant for different forward speeds. Set curve greater than 0 for
-     *                  left turn or curve less than 0 for right turn. Set curve = e^(-r/w) to get a turn radius r
-     *                  for wheel base w of your robot. Conversely, turn radius r = -ln(curve)*w for a given value of
-     *                  curve and wheel base w.
+     * @param magnitude specifies the speed of the robot, forward or backwards, +1 to -1.
+     * @param curve     specifies how sharp the turn is, greater than 0 for left, less than 0 for right.
      * @param inverted  specifies true to invert control (i.e. robot front becomes robot back).
      */
     public void curveDrive(String owner, double magnitude, double curve, boolean inverted)
@@ -1973,15 +1877,11 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     /**
      * This method drives the motors at "magnitude" and "curve". Both magnitude and curve are -1.0 to +1.0 values,
      * where 0.0 represents stopped and not turning. curve greater than 0 will turn left and curve less than 0 will
-     * turn right (counter-clockwise positive, as WPILib). The algorithm for steering provides a constant turn radius
-     * for any normal speed range, both forward and backward. Increasing sensitivity causes sharper turns for fixed
-     * values of curve.
+     * turn right (counter-clockwise positive, as WPILib). The turn radius for a given curve is the same
+     * at any speed, forward and backward (WPILib DifferentialDrive.curvatureDriveIK).
      *
-     * @param magnitude specifies the speed setting for the outside wheel in a turn, forward or backwards, +1 to -1.
-     * @param curve     specifies the rate of turn, constant for different forward speeds. Set curve greater than 0 for
-     *                  left turn or curve less than 0 for right turn. Set curve = e^(-r/w) to get a turn radius r
-     *                  for wheel base w of your robot. Conversely, turn radius r = -ln(curve)*w for a given value of
-     *                  curve and wheel base w.
+     * @param magnitude specifies the speed of the robot, forward or backwards, +1 to -1.
+     * @param curve     specifies how sharp the turn is, greater than 0 for left, less than 0 for right.
      * @param inverted  specifies true to invert control (i.e. robot front becomes robot back).
      * @param driveTime specifies the amount of time in seconds after which the drive base will stop.
      * @param event     specifies the event to signal when driveTime has expired, can be null if not provided.
@@ -2016,8 +1916,35 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //curveDrive
 
     /**
+     * This method drives with the outputs of the forward and turn PID controllers. Unlike arcadeDrive, it applies them
+     * as they are, and only scales them down if a side would exceed full power.
+     *
+     * @param owner      specifies the ID string of the caller for checking ownership, can be null if caller is not
+     *                   ownership aware.
+     * @param drivePower specifies the drive power value.
+     * @param turnPower  specifies the turn power value (counter-clockwise positive).
+     */
+    public void arcadeDrivePid(String owner, double drivePower, double turnPower)
+    {
+        drivePower = TrcUtil.clipRange(drivePower);
+        turnPower = TrcUtil.clipRange(turnPower);
+
+        double leftPower = drivePower - turnPower;
+        double rightPower = drivePower + turnPower;
+        double maxMag = Math.max(Math.abs(leftPower), Math.abs(rightPower));
+        if (maxMag > 1.0)
+        {
+            leftPower /= maxMag;
+            rightPower /= maxMag;
+        }
+
+        tankDrive(owner, leftPower, rightPower);
+    }   //arcadeDrivePid
+
+    /**
      * This method implements arcade drive where drivePower controls how fast the robot goes along the x-axis
-     * (forward) and turnPower controls how fast it will turn.
+     * (forward) and turnPower controls how fast it will turn. It is for a driver: driving and turning together is
+     * slowed down for better control (WPILib DifferentialDrive.arcadeDriveIK). For PID control, use arcadeDrivePid.
      *
      * @param owner      specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                   ownership aware.
@@ -2030,9 +1957,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     public void arcadeDrive(
         String owner, double drivePower, double turnPower, boolean inverted, double driveTime, TrcEvent event)
     {
-        double leftPower;
-        double rightPower;
-
         tracer.traceDebug(
             moduleName,
             "owner=" + owner +
@@ -2043,19 +1967,9 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             ",event=" + event);
         if (validateOwnership(owner))
         {
-            drivePower = TrcUtil.clipRange(drivePower);
-            turnPower = TrcUtil.clipRange(turnPower);
-
-            leftPower = drivePower - turnPower;
-            rightPower = drivePower + turnPower;
-            double maxMag = Math.max(Math.abs(leftPower), Math.abs(rightPower));
-            if (maxMag > 1.0)
-            {
-                leftPower /= maxMag;
-                rightPower /= maxMag;
-            }
-
-            tankDrive(owner, leftPower, rightPower, inverted, driveTime, event);
+            DifferentialDrive.WheelVelocities wheelPowers =
+                DifferentialDrive.arcadeDriveIK(drivePower, turnPower, false);
+            tankDrive(owner, wheelPowers.left, wheelPowers.right, inverted, driveTime, event);
         }
     }   //arcadeDrive
 
@@ -2357,87 +2271,52 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     {
         synchronized (odometry)
         {
+            if (driveBaseOdometry == null) return;
+
             double currTime = TrcTimer.getCurrentTime();
+            driveBaseOdometry.updateCache();
+            TrcPose2d currPose = driveBaseOdometry.getPosition();
+            TrcPose2d currVel = driveBaseOdometry.getVelocity();
+
+            if (!Double.isFinite(currPose.x + currPose.y + currPose.angle) ||
+                !Double.isFinite(currVel.x + currVel.y + currVel.angle))
+            {
+                // One bad reading would ruin the pose estimator for good.
+                tracer.traceErr(
+                    moduleName, "Bad odometry reading, keep the position (pose=%s, vel=%s).", currPose, currVel);
+                return;
+            }
+
+            devicePose.pose = currPose.toPose2d();
+            if (odometryStarting)
+            {
+                // Start from here: the pose of the driver has nothing to do with the field position.
+                poseEstimator.resetPosition(
+                    devicePose.pose.getRotation(), devicePose, odometry.position.toPose2d());
+                odometryStarting = false;
+            }
+            poseEstimator.updateWithTime(currTime, devicePose.pose.getRotation(), devicePose);
+            updateFieldPosition();
+            if (poseJustSet)
+            {
+                // The robot's movement before this is not known.
+                poseSetTime = currTime;
+                poseJustSet = false;
+            }
+
+            // The velocity is in the frame of the driver's pose, rotate it into the field frame.
+            currVel = currVel.rotate(odometry.position.angle - currPose.angle);
             double deltaTime = currTime - odometry.timestamp;
+            if (deltaTime > 0.0)
+            {
+                odometry.acceleration.x = (currVel.x - odometry.velocity.x) / deltaTime;
+                odometry.acceleration.y = (currVel.y - odometry.velocity.y) / deltaTime;
+                odometry.acceleration.angle = (currVel.angle - odometry.velocity.angle) / deltaTime;
+            }
+            odometry.setVelocityAs(currVel);
             odometry.timestamp = currTime;
-            TrcPose2d prevVelocity = odometry.velocity.clone();
-            Odometry odometryDelta;
 
-            if (odometryWheels != null)
-            {
-                odometryDelta = odometryWheels.getOdometryDelta();
-                updateOdometry(odometryDelta, odometry.position.angle);
-            }
-            else if (absoluteOdometry != null)
-            {
-                absoluteOdometry.updateCache();
-                TrcPose2d currPos = absoluteOdometry.getPosition();
-                odometry.position.x = currPos.x;
-                odometry.position.y = currPos.y;
-                odometry.position.angle =
-                    absOdoHeadingWrapConverter != null? absOdoHeadingWrapConverter.getContinuousValue(): currPos.angle;
-                TrcPose2d currVel = absoluteOdometry.getVelocity();
-                odometry.velocity.x = currVel.x;
-                odometry.velocity.y = currVel.y;
-                odometry.velocity.angle = currVel.angle;
-            }
-            else
-            {
-                //
-                // Update all motor states.
-                //
-                for (int i = 0; i < motors.length; i++)
-                {
-                    motorsState.prevMotorOdometries[i] = motorsState.currMotorOdometries[i];
-                    motorsState.currMotorOdometries[i] = motors[i].getOdometry();
-                }
-
-                if (synchronizeOdometries)
-                {
-                    synchronizeOdometries(motorsState.currMotorOdometries);
-                }
-                //
-                // Calculate pose delta from last pose and update odometry accordingly.
-                //
-                odometryDelta = getOdometryDelta(motorsState.prevMotorOdometries, motorsState.currMotorOdometries);
-                if (gyro != null)
-                {
-                    TrcOdometrySensor.Odometry gyroOdometry = gyro.getOdometry();
-
-                    if (SYNC_GYRO_DATA)
-                    {
-                        tracer.traceDebug(
-                            moduleName,
-                            "Gyro Before: timestamp=" + gyroOdometry.currTimestamp +
-                            ", pos=" + gyroOdometry.currPos +
-                            ", vel=" + gyroOdometry.velocity);
-                        double refTimestamp = motorsState.currMotorOdometries[0].currTimestamp;
-                        gyroOdometry.currPos -= gyroOdometry.velocity * (gyroOdometry.currTimestamp - refTimestamp);
-                        gyroOdometry.currTimestamp = refTimestamp;
-                        tracer.traceDebug(
-                            moduleName,
-                            "Gyro After: timestamp=" + gyroOdometry.currTimestamp +
-                            ", pos=" + gyroOdometry.currPos +
-                            ", vel=" + gyroOdometry.velocity);
-                    }
-                    // Overwrite the angle/turnrate values if gyro present, since that's more accurate
-                    odometryDelta.position.angle = gyroOdometry.currPos - gyroOdometry.prevPos;
-                    odometryDelta.velocity.angle = gyroOdometry.velocity;
-                }
-
-                updateOdometry(odometryDelta, odometry.position.angle);
-                tracer.traceDebug(
-                    moduleName,
-                    "motorsState=" + motorsState +
-                    ", delta=" + odometryDelta +
-                    ", odometry=" + odometry);
-            }
-
-            odometry.acceleration.x = (odometry.velocity.x - prevVelocity.x) / deltaTime;
-            odometry.acceleration.y = (odometry.velocity.y - prevVelocity.y) / deltaTime;
-            odometry.acceleration.angle = odometry.velocity.angle;
-
-            if (TrcUtil.magnitude(odometry.velocity.x, odometry.velocity.y) > stallVelThreshold)
+            if (TrcUtil.magnitude(currVel.x, currVel.y) > stallVelThreshold)
             {
                 // reset stall start time to current time if drive base has movement.
                 stallStartTime = currTime;
@@ -2457,126 +2336,5 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     {
         stop();
     }   //stopTask
-
-    /**
-     * This method synchronizes the odometries of all the drive base motors. Since all motors are read at different
-     * times, the delay may cause inconsistencies on the odometry data which will affect the accuracy of the drive
-     * base odometry calculation. We will make all motors based off of the timestamp of the last motor and their
-     * position data will be interpolated accordingly. In effect, we are fast forwarding the other motors to sync
-     * with the latest timestamp and predicting their positions with their velocity info.
-     *
-     * @param odometries specifies the array of odometries of all drive base motors.
-     */
-    private void synchronizeOdometries(TrcOdometrySensor.Odometry[] odometries)
-    {
-        int lastIndex = odometries.length - 1;
-        double refTimestamp = odometries[lastIndex].currTimestamp;
-
-        for (int i = 0; i < lastIndex; i++)
-        {
-            tracer.traceDebug(
-                moduleName,
-                "[" + i +
-                "] Before: name=" + odometries[i].sensor +
-                ", timestamp=" + odometries[i].currTimestamp +
-                ", pos=" + odometries[i].currPos +
-                ", vel=" + odometries[i].velocity);
-            odometries[i].currPos -= odometries[i].velocity * (odometries[i].currTimestamp - refTimestamp);
-            odometries[i].currTimestamp = refTimestamp;
-            tracer.traceDebug(
-                moduleName,
-                "[" + i +
-                "] After: name=" + odometries[i].sensor +
-                ", timestamp=" + odometries[i].currTimestamp +
-                ", pos=" + odometries[i].currPos +
-                ", vel=" + odometries[i].velocity);
-        }
-        tracer.traceDebug(
-            moduleName,
-            "[" + lastIndex +
-            "] Reference: name=" + odometries[lastIndex].sensor +
-            ", timestamp=" + odometries[lastIndex].currTimestamp +
-            ", pos=" + odometries[lastIndex].currPos +
-            ", vel=" + odometries[lastIndex].velocity);
-    }   //synchronizeOdometries
-
-    /**
-     * This method updates the current robot odometry with the delta either using 0 or 1st order dynamics depending on
-     * the value of <code>USE_CURVED_PATH</code>. If true, use a curved path (with nonzero curvature) otherwise model
-     * path as a bunch of straight lines. The curved path is more accurate.
-     *
-     * @param delta specifies the odometry delta since the last update.
-     * @param angle specifies the robot angle in the last update.
-     */
-    private void updateOdometry(Odometry delta, double angle)
-    {
-        if (USE_CURVED_PATH)
-        {
-            double x = delta.position.x;
-            double y = delta.position.y;
-            double theta = Math.toRadians(delta.position.angle);
-            double headingRad = Math.toRadians(angle);
-
-            // The derivation of the following math is here in section 11.1
-            // (https://file.tavsys.net/control/state-space-guide.pdf)
-            // A is a transformation matrix representing a CCW rotation by headingRad radians
-            // This is used to bring the change in pose into the global reference frame
-            RealMatrix A = MatrixUtils.createRealMatrix(
-                new double[][] { { Math.cos(headingRad), -Math.sin(headingRad), 0 },
-                                 { Math.sin(headingRad), Math.cos(headingRad), 0 },
-                                 { 0, 0, 1 } });
-            // B is used to apply a nonzero curvature to the path. When the curvature is zero, B resolves to the
-            // identity matrix.
-            // The math involved isn't immediately intuitive, but it's basically the integration of the forward odometry
-            // matrix equation.
-            RealMatrix B;
-            if (Math.abs(theta) <= 1E-9)
-            {
-                // Use the taylor series approximations, since some values are indeterminate
-                B = MatrixUtils.createRealMatrix(new double[][] { { 1 - theta * theta / 6.0, -theta / 2.0, 0 },
-                    { theta / 2.0, 1 - theta * theta / 6.0, 0 }, { 0, 0, 1 } });
-            }
-            else
-            {
-                B = MatrixUtils.createRealMatrix(new double[][] { { Math.sin(theta), Math.cos(theta) - 1, 0 },
-                    { 1 - Math.cos(theta), Math.sin(theta), 0 }, { 0, 0, theta } });
-                B = B.scalarMultiply(1.0 / theta);
-            }
-            // C is the column vector containing the "raw" change in pose. This is the immediate output of the forward
-            // odometry multiplied by timestep
-            RealVector C = MatrixUtils.createRealVector(new double[] { x, y, theta });
-            // Get the change in global pose
-            RealVector globalPose = A.multiply(B).operate(C);
-            RealVector pos = globalPose.getSubVector(0, 2);
-            theta = Math.toDegrees(globalPose.getEntry(2));
-
-            // Rotate the velocity vector into the global reference frame
-            RealVector vel = MatrixUtils.createRealVector(new double[] { delta.velocity.x, delta.velocity.y });
-            vel = TrcUtil.rotateCCW(vel, angle);
-
-            // Update the odometry values
-            odometry.position.x += pos.getEntry(0);
-            odometry.position.y += pos.getEntry(1);
-            odometry.position.angle += theta;
-            odometry.velocity.x = vel.getEntry(0);
-            odometry.velocity.y = vel.getEntry(1);
-            odometry.velocity.angle = delta.velocity.angle;
-        }
-        else
-        {
-            RealVector pos = MatrixUtils.createRealVector(new double[] { delta.position.x, delta.position.y });
-            RealVector vel = MatrixUtils.createRealVector(new double[] { delta.velocity.x, delta.velocity.y });
-
-            pos = TrcUtil.rotateCCW(pos, odometry.position.angle);
-            vel = TrcUtil.rotateCCW(vel, odometry.position.angle);
-
-            odometry.position.x += pos.getEntry(0);
-            odometry.position.y += pos.getEntry(1);
-            odometry.velocity.x = vel.getEntry(0);
-            odometry.velocity.y = vel.getEntry(1);
-            odometry.position.angle += delta.position.angle;
-            odometry.velocity.angle = delta.velocity.angle;
-        }
-    }   //updateOdometry
 
 }   //class TrcDriveBase

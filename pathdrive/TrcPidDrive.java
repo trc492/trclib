@@ -1445,7 +1445,7 @@ public class TrcPidDrive
             switch (turnMode)
             {
                 case IN_PLACE:
-                    driveBase.arcadeDrive(owner, 0.0, turnPower, false);
+                    driveBase.arcadeDrivePid(owner, 0.0, turnPower);
                     break;
 
                 case PIVOT_FORWARD:
@@ -1479,7 +1479,7 @@ public class TrcPidDrive
         {
             // We are still in an in-place turn.
             startNanoTime = TrcTimer.getNanoTime();
-            driveBase.arcadeDrive(owner, xPower, turnPower, false);
+            driveBase.arcadeDrivePid(owner, xPower, turnPower);
             pidDriveTaskProfiler.recordProfilePointElapsedTime("TurnInPlace", startNanoTime, true);
         }
         else

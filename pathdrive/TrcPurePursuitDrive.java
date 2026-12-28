@@ -1353,7 +1353,7 @@ public class TrcPurePursuitDrive
             }
             else
             {
-                driveBase.arcadeDrive(owner, xPosPower, turnPower, false);
+                driveBase.arcadeDrivePid(owner, xPosPower, turnPower);
             }
 
             if (tracePidInfo)

@@ -47,7 +47,6 @@ import trclib.robotcore.TrcDbgTrace;
  */
 public class TrcTestAreaDrive
 {
-    private static final String moduleName = TrcTestAreaDrive.class.getSimpleName();
     // Sideways correction power per inch from the line, and heading correction power per degree from the start
     // heading, each limited to MAX_CORRECTION_POWER.
     private static final double LATERAL_GAIN            = 0.05;     //in power per inch

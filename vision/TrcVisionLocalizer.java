@@ -23,6 +23,7 @@
 package trclib.vision;
 
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
@@ -36,38 +37,46 @@ import trclib.robotcore.TrcTaskMgr;
 import trclib.timer.TrcTimer;
 
 /**
- * This class implements robot localization by vision, also while the robot is moving. Every robot loop while
- * localization is enabled, it records the odometry pose with a timestamp. When vision returns a pose, it finds the
- * odometry pose at the vision frame time and advances the vision pose by the odometry travel since then, so the
- * processing latency doesn't put the robot behind. It then sets the drive base field position.
+ * This class implements robot localization by vision, also while the robot is moving. It decides when a robot pose from
+ * vision can be trusted. The drive base applies it: it keeps the history of the robot poses, so a vision pose, which
+ * is where the robot was when the camera frame was taken, is advanced by the robot's movement since then.
  * <p>
- * Localization modes: OneShot localizes once and turns itself off; Continuous localizes on every vision pose until
- * disabled. Optionally, it arms OneShot relocalization when an odometry fault is reported, for example a heading
- * drift detected by an odometry health check.
+ * Localization modes:
+ * <ul>
+ * <li>OneShot sets the robot pose to the vision pose once and turns itself off. Use it at the waypoints of a path where
+ *     accuracy matters: the pose may jump, so it should not happen anywhere else on the path.
+ * <li>Continuous sets the robot pose to every vision pose until disabled. Use it before a match while people may still
+ *     carry the robot or adjust its placement, with the stability check on, and call
+ *     stopContinuousLocalization when the match starts. The last accepted pose is then the final placement.
+ * <li>Fused blends every vision pose of every vision source with the odometry (the drive base's pose estimator) until
+ *     disabled. An error is removed gradually. Use it while the robot is driving, e.g. in TeleOp. It is not for a robot
+ *     that is carried, because odometry doesn't see that movement.
+ * </ul>
+ * Optionally, it arms OneShot relocalization when an odometry fault is reported, for example a heading drift detected
+ * by an odometry health check.
  * <p>
- * Before a match, the robot may be powered and localizing while people still carry it or adjust its placement. For
- * that, use Continuous localization with the stability check (Params.setStabilityCheck), which only accepts vision
- * poses that stay consistent with odometry, and call stopContinuousLocalization when the match starts. The last
- * accepted pose is then the final placement.
- * <p>
- * Vision poses are only trusted while the camera is still relative to the robot. A camera fixed on the drive base
- * moves only with the robot, which odometry and the stability check cover. A camera on a mechanism that moves
- * relative to the robot (e.g. turret, arm) needs a robot pose converter and a camera still check from the caller
- * (setRobotPoseConverter, setCameraStillCheck), since only the caller knows where the camera is mounted. These can
- * be set at any time, typically by the subsystem carrying the camera.
+ * Vision poses are only trusted while the camera is still relative to the robot, unless the vision source already uses
+ * the camera's position at frame time. A camera fixed on the drive base moves only with the robot, which odometry and
+ * the stability check cover. A camera on a mechanism that moves relative to the robot (e.g. turret, arm) needs a robot
+ * pose converter and a camera still check from the caller (setRobotPoseConverter, setCameraStillCheck), since only the
+ * caller knows where the camera is mounted. These can be set at any time, typically by the subsystem carrying the
+ * camera.
  * <p>
  * All the season specific parts (which vision, which targets, how to convert a camera pose to a robot pose, where
  * the camera is mounted) are supplied by the caller through Params.
  */
 public class TrcVisionLocalizer
 {
-    public static final int DEF_BUFFER_SIZE = 100;
-    // Below these robot velocities, the vision pose is used as is without latency correction.
-    private static final double STILL_VELOCITY = 0.01;          // in inches per second
-    private static final double STILL_TURN_RATE = 1.0;          // in degrees per second
+    // Trust in a vision pose if the vision source doesn't provide it, larger for less trust. Only used by Fused.
+    public static final double DEF_POS_STD_DEV = 10.0;              // in inches
+    public static final double DEF_HEADING_STD_DEV = 10.0;          // in degrees
+    // A vision pose with a frame age outside of 0 to this is not used. It is as long as the drive base's pose history.
+    private static final double MAX_FRAME_AGE = 1.5;                // in seconds
+    // Vision is reported as lost if it has no pose for this long.
+    private static final double VISION_LOST_TIME = 0.25;            // in seconds
     // While OneShot is armed but not localized, trace why at this interval.
     private static final double PENDING_TRACE_INTERVAL = 1.0;   // in seconds
-    // Default stability check window, see Params.setStabilityCheck.
+    // Default stability check window, see Params.setStabilityTolerances.
     public static final double DEF_STABLE_POS_TOLERANCE = 1.0;      // in inches
     public static final double DEF_STABLE_ANGLE_TOLERANCE = 2.0;    // in degrees
     public static final double DEF_STABLE_TIME = 0.5;               // in seconds
@@ -79,7 +88,8 @@ public class TrcVisionLocalizer
     {
         Disabled,
         OneShot,
-        Continuous
+        Continuous,
+        Fused
     }   //enum LocalizationMode
 
     /**
@@ -90,6 +100,8 @@ public class TrcVisionLocalizer
         public final String id;
         public final TrcPose2d pose;
         public final double ageSec;
+        public final double posStdDev;
+        public final double headingStdDev;
 
         /**
          * Constructor: Creates an instance of the object.
@@ -100,12 +112,28 @@ public class TrcVisionLocalizer
          * @param ageSec specifies the age of the frame in seconds (time since capture) when the pose is made. It
          *        is computed by the vision source on its own clock (e.g. FtcVisionAprilTag.TargetInfo.getFrameAge),
          *        so the vision and robot clocks don't need to match.
+         * @param posStdDev specifies the standard deviation of the position in inches (larger for less trust).
+         * @param headingStdDev specifies the standard deviation of the heading in degrees (larger for less trust).
          */
-        public VisionPose(String id, TrcPose2d pose, double ageSec)
+        public VisionPose(String id, TrcPose2d pose, double ageSec, double posStdDev, double headingStdDev)
         {
             this.id = id;
             this.pose = pose;
             this.ageSec = ageSec;
+            this.posStdDev = posStdDev;
+            this.headingStdDev = headingStdDev;
+        }   //VisionPose
+
+        /**
+         * Constructor: Creates an instance of the object with the default trust.
+         *
+         * @param id specifies the name of what vision localized on (e.g. AprilTag ID), for logging.
+         * @param pose specifies the field pose from vision at frame time, the robot pose or the camera pose.
+         * @param ageSec specifies the age of the frame in seconds (time since capture) when the pose is made.
+         */
+        public VisionPose(String id, TrcPose2d pose, double ageSec)
+        {
+            this(id, pose, ageSec, DEF_POS_STD_DEV, DEF_HEADING_STD_DEV);
         }   //VisionPose
 
         /**
@@ -116,7 +144,8 @@ public class TrcVisionLocalizer
         @Override
         public String toString()
         {
-            return "(id=" + id + ", pose=" + pose + ", age=" + ageSec + ")";
+            return "(id=" + id + ", pose=" + pose + ", age=" + ageSec +
+                   ", stdDev=" + posStdDev + "/" + headingStdDev + ")";
         }   //toString
     }   //class VisionPose
 
@@ -125,12 +154,11 @@ public class TrcVisionLocalizer
      */
     public static class Params
     {
-        private Supplier<VisionPose> visionPoseSupplier = null;
+        private Supplier<VisionPose>[] visionPoseSuppliers = null;
+        private Consumer<Boolean> visionStatusCallback = null;
         private IntSupplier faultCountSupplier = null;
         private BooleanSupplier pathActiveSupplier = null;
         private Supplier<String> pendingInfoSupplier = null;
-        private int bufferSize = DEF_BUFFER_SIZE;
-        private boolean stabilityCheckEnabled = false;
         private double stablePosTolerance = DEF_STABLE_POS_TOLERANCE;
         private double stableAngleTolerance = DEF_STABLE_ANGLE_TOLERANCE;
         private double stableTime = DEF_STABLE_TIME;
@@ -143,24 +171,39 @@ public class TrcVisionLocalizer
         @Override
         public String toString()
         {
-            return "{faultRelocalize=" + (faultCountSupplier != null) +
-                   ",stabilityCheck=" + (stabilityCheckEnabled?
-                       stablePosTolerance + "/" + stableAngleTolerance + "/" + stableTime: "off") +
-                   ",bufferSize=" + bufferSize + "}";
+            return "{numVisionSources=" + (visionPoseSuppliers != null? visionPoseSuppliers.length: 0) +
+                   ",faultRelocalize=" + (faultCountSupplier != null) +
+                   ",stability=" + stablePosTolerance + "/" + stableAngleTolerance + "/" + stableTime + "}";
         }   //toString
 
         /**
-         * This method sets the vision pose source (required).
+         * This method sets the vision pose sources (required), e.g. one for each camera. Every source is read every
+         * loop while localization is enabled. Fused uses all the poses, the other modes use the most trusted one.
          *
-         * @param visionPoseSupplier specifies the method to get the vision pose, which returns null if vision has
-         *        no pose this loop.
+         * @param visionPoseSuppliers specifies one or more methods to get a vision pose, which return null if vision
+         *        has no pose this loop.
          * @return this object for chaining.
          */
-        public Params setVisionPoseSource(Supplier<VisionPose> visionPoseSupplier)
+        @SafeVarargs
+        public final Params setVisionPoseSource(Supplier<VisionPose>... visionPoseSuppliers)
         {
-            this.visionPoseSupplier = visionPoseSupplier;
+            this.visionPoseSuppliers = visionPoseSuppliers;
             return this;
         }   //setVisionPoseSource
+
+        /**
+         * This method sets the method to call when vision starts or stops seeing robot poses (e.g. to turn an LED on
+         * or off). It is only called while localization is enabled, and once more when it is disabled.
+         *
+         * @param visionStatusCallback specifies the method to call with true if vision has robot poses, false if it
+         *        has none.
+         * @return this object for chaining.
+         */
+        public Params setVisionStatusCallback(Consumer<Boolean> visionStatusCallback)
+        {
+            this.visionStatusCallback = visionStatusCallback;
+            return this;
+        }   //setVisionStatusCallback
 
         /**
          * This method enables relocalization on odometry faults. When the fault count goes up and no localization
@@ -179,37 +222,22 @@ public class TrcVisionLocalizer
         }   //setFaultRelocalization
 
         /**
-         * This method enables the stability check: a vision pose is only used after the poses it gives, advanced by
-         * the odometry travel since their frames, have stayed within the tolerances for the stability time. It
-         * rejects vision poses while the robot is moved by hand (e.g. carried or adjusted during setup, when odometry
-         * doesn't see the motion) and outliers that don't agree with the poses around them. It doesn't use
-         * odometry alone, so it works while the robot is lifted. A camera that moves on the robot (e.g. on a turret)
-         * also needs a camera still check (setCameraStillCheck) for the motion of its mount.
+         * This method sets how still the robot must be for the stability check (see setLocalizationMode). If not
+         * called, the default values are used (DEF_STABLE_POS_TOLERANCE, DEF_STABLE_ANGLE_TOLERANCE and
+         * DEF_STABLE_TIME).
          *
          * @param posTolerance specifies the position tolerance in inches.
          * @param angleTolerance specifies the heading tolerance in degrees.
          * @param time specifies the time in seconds the poses must stay within the tolerances.
          * @return this object for chaining.
          */
-        public Params setStabilityCheck(double posTolerance, double angleTolerance, double time)
+        public Params setStabilityTolerances(double posTolerance, double angleTolerance, double time)
         {
-            this.stabilityCheckEnabled = true;
             this.stablePosTolerance = posTolerance;
             this.stableAngleTolerance = angleTolerance;
             this.stableTime = time;
             return this;
-        }   //setStabilityCheck
-
-        /**
-         * This method enables the stability check with the default tolerances and time (DEF_STABLE_POS_TOLERANCE,
-         * DEF_STABLE_ANGLE_TOLERANCE and DEF_STABLE_TIME). See setStabilityCheck(double, double, double).
-         *
-         * @return this object for chaining.
-         */
-        public Params setStabilityCheck()
-        {
-            return setStabilityCheck(DEF_STABLE_POS_TOLERANCE, DEF_STABLE_ANGLE_TOLERANCE, DEF_STABLE_TIME);
-        }   //setStabilityCheck
+        }   //setStabilityTolerances
 
         /**
          * This method sets the method to get extra info for the trace line logged while OneShot is waiting for a
@@ -224,51 +252,16 @@ public class TrcVisionLocalizer
             return this;
         }   //setPendingTraceInfo
 
-        /**
-         * This method sets the size of the odometry pose history.
-         *
-         * @param bufferSize specifies the number of odometry poses to keep. It should cover the worst case vision
-         *        latency at the robot loop rate.
-         * @return this object for chaining.
-         */
-        public Params setBufferSize(int bufferSize)
-        {
-            this.bufferSize = bufferSize;
-            return this;
-        }   //setBufferSize
-
     }   //class Params
-
-    /**
-     * This class contains a timestamped odometry pose.
-     */
-    private static class TimedPose
-    {
-        final double timestamp;
-        final TrcPose2d pose;
-
-        /**
-         * Constructor: Creates an instance of the object.
-         *
-         * @param timestamp specifies the timestamp in seconds.
-         * @param pose specifies the robot pose.
-         */
-        TimedPose(double timestamp, TrcPose2d pose)
-        {
-            this.timestamp = timestamp;
-            this.pose = pose;
-        }   //TimedPose
-    }   //class TimedPose
 
     public final TrcDbgTrace tracer;
     private final String instanceName;
     private final TrcDriveBase driveBase;
     private final Params params;
-    private final TimedPose[] timedPoses;
     private final TrcTaskMgr.TaskObject localizationTaskObj;
-    private int index = 0;
-    private LocalizationMode localizationMode = LocalizationMode.Disabled;
+    private volatile LocalizationMode localizationMode = LocalizationMode.Disabled;
     private boolean localizePositionOnly = false;
+    private boolean stabilityCheckEnabled = false;
     private boolean faultRelocalize = false;
     private int faultCount = 0;
     private volatile Function<TrcPose2d, TrcPose2d> robotPoseConverter = null;
@@ -279,6 +272,8 @@ public class TrcVisionLocalizer
     private TrcPose2d stableAnchorPose = null;
     private double stableAnchorTime = 0.0;
     private double lastCandidateTime = 0.0;
+    private boolean visionSeen = false;
+    private double lastVisionTime = 0.0;
 
     /**
      * Constructor: Creates an instance of the object.
@@ -294,7 +289,7 @@ public class TrcVisionLocalizer
             throw new IllegalArgumentException(instanceName + ": Drive base must be set.");
         }
 
-        if (params.visionPoseSupplier == null)
+        if (params.visionPoseSuppliers == null || params.visionPoseSuppliers.length == 0)
         {
             throw new IllegalArgumentException(instanceName + ": Vision pose source must be set.");
         }
@@ -303,7 +298,6 @@ public class TrcVisionLocalizer
         this.instanceName = instanceName;
         this.driveBase = driveBase;
         this.params = params;
-        this.timedPoses = new TimedPose[params.bufferSize];
         this.localizationTaskObj = TrcTaskMgr.createTask(instanceName + ".localization", this::localizationTask);
         if (params.faultCountSupplier != null)
         {
@@ -328,13 +322,21 @@ public class TrcVisionLocalizer
      *
      * @param localizationMode specifies the localization mode.
      * @param positionOnly specifies true to localize the robot position only (not heading), false otherwise.
+     * @param stabilityCheck specifies true to only use a vision pose after the poses it gives, advanced by the
+     *        odometry travel since their frames, have stayed within the stability tolerances for the stability time
+     *        (Params.setStabilityTolerances). Turn it on before a match: it rejects vision poses while the robot is
+     *        moved by hand (carried or adjusted during setup, when odometry doesn't see the motion) and outliers that
+     *        don't agree with the poses around them. Turn it off while the robot is driving (e.g. at a path waypoint),
+     *        or it may never localize. Fused doesn't use it.
      */
-    public void setLocalizationMode(LocalizationMode localizationMode, boolean positionOnly)
+    public void setLocalizationMode(LocalizationMode localizationMode, boolean positionOnly, boolean stabilityCheck)
     {
         tracer.traceInfo(
-            instanceName, "Set localization mode to %s (positionOnly=%s).", localizationMode, positionOnly);
+            instanceName, "Set localization mode to %s (positionOnly=%s, stabilityCheck=%s).",
+            localizationMode, positionOnly, stabilityCheck);
         this.localizationMode = localizationMode;
         this.localizePositionOnly = positionOnly;
+        this.stabilityCheckEnabled = stabilityCheck;
         // Any caller other than faultWatchTask (which sets it after this call) is not a fault relocalization.
         faultRelocalize = false;
         localizedSinceSet = false;
@@ -343,6 +345,7 @@ public class TrcVisionLocalizer
         if (localizationMode == LocalizationMode.Disabled)
         {
             localizationTaskObj.unregisterTask();
+            updateVisionStatus(false);
         }
         else
         {
@@ -380,7 +383,7 @@ public class TrcVisionLocalizer
      * the mechanism's current position, not its position at frame time. Vision poses are only used while it returns
      * true. It is called every localization loop, so a check that tracks a time window sees every loop. A camera
      * fixed on the drive base doesn't need it: robot motion is covered by odometry and the stability check
-     * (Params.setStabilityCheck). It can be set at any time, e.g. by the subsystem carrying the camera when it is
+     * (see setLocalizationMode). It can be set at any time, e.g. by the subsystem carrying the camera when it is
      * created after this localizer.
      *
      * @param cameraStillSupplier specifies the method to check if the camera is still relative to the robot, null
@@ -413,7 +416,9 @@ public class TrcVisionLocalizer
         {
             boolean localized = localizedSinceSet;
 
-            setLocalizationMode(localized? LocalizationMode.Disabled: LocalizationMode.OneShot, localizePositionOnly);
+            // The robot is not carried any more and may start driving, so no stability check.
+            setLocalizationMode(
+                localized? LocalizationMode.Disabled: LocalizationMode.OneShot, localizePositionOnly, false);
             tracer.traceInfo(
                 instanceName, "Stop Continuous localization: localized=%s, robotPose=%s.",
                 localized, driveBase.getFieldPosition());
@@ -441,153 +446,165 @@ public class TrcVisionLocalizer
     }   //periodicLocalize
 
     /**
-     * This method adds the current timestamp and robot pose to the pose history.
+     * This method reads all vision sources and localizes the robot if vision has a usable pose.
      *
-     * @param timestamp specifies the current timestamp in seconds, in the same time base as the vision timestamps
-     *        given to getLocalizedPose.
-     * @param pose specifies the current robot pose.
-     */
-    public void addTimedPose(double timestamp, TrcPose2d pose)
-    {
-        synchronized (timedPoses)
-        {
-            timedPoses[index] = new TimedPose(timestamp, pose);
-            index = (index + 1)%timedPoses.length;
-        }
-    }   //addTimedPose
-
-    /**
-     * This method calculates the localized pose accounting for robot movement with the given vision timestamp
-     * and vision determined robot pose.
-     *
-     * @param visionTimestamp specifies the vision timestamp in seconds.
-     * @param visionPose specifies the vision determined robot pose at the time of the processed vision frame.
-     * @param robotPose specifies the current robot pose.
-     * @return localized robot pose.
-     */
-    public TrcPose2d getLocalizedPose(double visionTimestamp, TrcPose2d visionPose, TrcPose2d robotPose)
-    {
-        TrcPose2d localizedPose = visionPose;
-
-        synchronized (timedPoses)
-        {
-            double minTimeDelta = Double.MAX_VALUE;
-            TimedPose minTimeDeltaPose = null;
-            // Find the robot pose with a timestamp closest to the vision timestamp.
-            for (int offset = 1; offset < timedPoses.length; offset++)
-            {
-                // Searching backward from the current index.
-                int i = index - offset;
-                if (i < 0) i += timedPoses.length;
-                if (i == index || timedPoses[i] == null)
-                {
-                    break;
-                }
-
-                double timeDelta = Math.abs(visionTimestamp - timedPoses[i].timestamp);
-                if (timeDelta <= minTimeDelta)
-                {
-                    minTimeDelta = timeDelta;
-                    minTimeDeltaPose = timedPoses[i];
-                }
-                else if (visionTimestamp > timedPoses[i].timestamp)
-                {
-                    // Safe to stop after crossing visionTimestamp because |delta t| is now guaranteed to increase.
-                    break;
-                }
-            }
-            // Determine the relative position from the time of the vision frame to current robot pose.
-            // Adjust the vision localized pose with the same amount of travel.
-            if (minTimeDeltaPose != null)
-            {
-                TrcPose2d deltaPose = robotPose.relativeTo(minTimeDeltaPose.pose);
-                localizedPose = visionPose.addRelativePose(deltaPose);
-            }
-        }
-
-        return localizedPose;
-    }   //getLocalizedPose
-
-    /**
-     * This method localizes the robot once if vision has a usable pose.
-     *
+     * @param mode specifies the localization mode. A path may change it while this is running.
      * @return true if the robot was localized, false otherwise.
      */
-    private boolean localizeRobot()
+    private boolean localizeRobot(LocalizationMode mode)
     {
-        TrcPose2d robotPose = driveBase.getFieldPosition();
-        double currTimestampSec = TrcTimer.getNanoTime()/1_000_000_000.0;
-        addTimedPose(currTimestampSec, robotPose);
+        double currTime = TrcTimer.getCurrentTime();
         // Check every loop so a camera still check that tracks a time window sees every loop.
         BooleanSupplier stillSupplier = cameraStillSupplier;
         boolean cameraStill = stillSupplier == null || stillSupplier.getAsBoolean();
-        VisionPose visionPose = params.visionPoseSupplier.get();
-        String visionStatus = visionPose != null? visionPose.id: "none";
+        VisionPose bestPose = null;
+        boolean fused = false;
+
+        for (Supplier<VisionPose> supplier: params.visionPoseSuppliers)
+        {
+            VisionPose visionPose = getRobotVisionPose(supplier);
+
+            if (visionPose != null)
+            {
+                lastVisionTime = currTime;
+                if (mode == LocalizationMode.Fused && cameraStill)
+                {
+                    driveBase.fuseVisionPose(
+                        visionPose.pose, currTime - visionPose.ageSec, visionPose.posStdDev,
+                        localizePositionOnly? Double.POSITIVE_INFINITY: visionPose.headingStdDev);
+                    fused = true;
+                }
+
+                if (bestPose == null || visionPose.posStdDev < bestPose.posStdDev)
+                {
+                    bestPose = visionPose;
+                }
+            }
+        }
+        updateVisionStatus(lastVisionTime != 0.0 && currTime - lastVisionTime < VISION_LOST_TIME);
+
+        if (mode == LocalizationMode.Fused)
+        {
+            localizedSinceSet |= fused;
+            return fused;
+        }
+
+        return setRobotPose(mode, bestPose, cameraStill, currTime);
+    }   //localizeRobot
+
+    /**
+     * This method gets the robot pose from a vision source.
+     *
+     * @param supplier specifies the method to get the vision pose.
+     * @return vision pose with the robot field pose at frame time, null if none or it can't be used.
+     */
+    private VisionPose getRobotVisionPose(Supplier<VisionPose> supplier)
+    {
+        VisionPose visionPose = supplier.get();
+
+        if (visionPose != null && !(visionPose.ageSec >= 0.0 && visionPose.ageSec <= MAX_FRAME_AGE))
+        {
+            tracer.traceWarn(instanceName, "Bad vision frame age, skip localization (%s).", visionPose);
+            visionPose = null;
+        }
+
+        if (visionPose != null && !driveBase.isFieldPositionKnownAt(TrcTimer.getCurrentTime() - visionPose.ageSec))
+        {
+            // The frame is older than the last time the robot pose was set, wait for the next one.
+            tracer.traceDebug(instanceName, "Vision frame too old, skip localization (%s).", visionPose);
+            visionPose = null;
+        }
+
+        Function<TrcPose2d, TrcPose2d> converter = robotPoseConverter;
+        if (visionPose != null && converter != null)
+        {
+            // Convert it before it is advanced by the robot's movement: the movement is in the robot frame, so it must
+            // be applied to the robot pose, not a camera pose.
+            TrcPose2d robotPose = converter.apply(visionPose.pose);
+            visionPose = robotPose != null?
+                new VisionPose(
+                    visionPose.id, robotPose, visionPose.ageSec, visionPose.posStdDev, visionPose.headingStdDev): null;
+        }
+
+        return visionPose;
+    }   //getRobotVisionPose
+
+    /**
+     * This method sets the robot pose to the given vision pose if it can be trusted (OneShot and Continuous).
+     *
+     * @param mode specifies the localization mode.
+     * @param visionPose specifies the vision pose with the robot field pose at frame time, null if none.
+     * @param cameraStill specifies true if the camera is still relative to the robot.
+     * @param currTime specifies the current time in seconds.
+     * @return true if the robot was localized, false otherwise.
+     */
+    private boolean setRobotPose(
+        LocalizationMode mode, VisionPose visionPose, boolean cameraStill, double currTime)
+    {
+        boolean localized = false;
+        boolean stable = true;
 
         if (visionPose != null && !cameraStill)
         {
             tracer.traceDebug(instanceName, "Camera not still, skip localization (visionPose=%s).", visionPose);
-            visionPose = null;
         }
-
-        if (visionPose != null && faultRelocalize && params.pathActiveSupplier != null &&
-            params.pathActiveSupplier.getAsBoolean())
+        else if (visionPose != null && faultRelocalize && params.pathActiveSupplier != null &&
+                 params.pathActiveSupplier.getAsBoolean())
         {
             // Relocalizing for an odometry fault: don't make the pose jump under a running path, wait until it's done.
             tracer.traceDebug(instanceName, "Path active, defer fault relocalization.");
-            visionPose = null;
         }
-
-        TrcPose2d visionRobotPose = null;
-        boolean stable = true;
-        if (visionPose != null)
+        else if (visionPose != null)
         {
-            // Convert to the robot field pose at frame time first, then advance it by the odometry travel since the
-            // frame. The travel is in the robot frame, so it must be applied to the robot pose, not a camera pose.
-            Function<TrcPose2d, TrcPose2d> converter = robotPoseConverter;
-            visionRobotPose = converter != null? converter.apply(visionPose.pose): visionPose.pose;
-        }
-
-        if (visionRobotPose != null)
-        {
-            TrcPose2d robotVel = driveBase.getRobotVelocity();
+            TrcPose2d prevPose = driveBase.getFieldPosition();
             TrcPose2d localizedPose =
-                Math.hypot(robotVel.x, robotVel.y) > STILL_VELOCITY || Math.abs(robotVel.angle) > STILL_TURN_RATE?
-                    getLocalizedPose(currTimestampSec - visionPose.ageSec, visionRobotPose, robotPose):
-                    visionRobotPose;
+                driveBase.advanceToCurrentTime(visionPose.pose, currTime - visionPose.ageSec);
 
-            stable = !params.stabilityCheckEnabled || isPoseStable(localizedPose, currTimestampSec);
+            stable = !stabilityCheckEnabled || isPoseStable(localizedPose, currTime);
             if (stable)
             {
-                driveBase.setFieldPosition(localizedPose, localizePositionOnly);
+                driveBase.correctFieldPosition(localizedPose, localizePositionOnly);
                 localizedSinceSet = true;
-                if (localizationMode == LocalizationMode.OneShot)
+                localized = true;
+                if (mode == LocalizationMode.OneShot)
                 {
                     tracer.traceInfo(
-                        instanceName, "VisionLocalize: currTime=%.3f, localize %s->%s->%s, visionPose=%s",
-                        currTimestampSec, robotPose, visionRobotPose, localizedPose, visionPose);
+                        instanceName, "VisionLocalize: currTime=%.3f, localize %s->%s, visionPose=%s",
+                        currTime, prevPose, localizedPose, visionPose);
                 }
-                return true;
             }
-            tracer.traceDebug(instanceName, "Vision pose not stable yet, skip localization (%s).", localizedPose);
-        }
-
-        if (localizationMode == LocalizationMode.OneShot)
-        {
-            double currTime = TrcTimer.getCurrentTime();
-
-            if (currTime >= nextPendingTraceTime)
+            else
             {
-                nextPendingTraceTime = currTime + PENDING_TRACE_INTERVAL;
-                tracer.traceInfo(
-                    instanceName, "OneShot pending: vision=%s, cameraStill=%s, stable=%s%s",
-                    visionStatus, cameraStill, stable,
-                    params.pendingInfoSupplier != null? ", " + params.pendingInfoSupplier.get(): "");
+                tracer.traceDebug(
+                    instanceName, "Vision pose not stable yet, skip localization (%s).", localizedPose);
             }
         }
 
-        return false;
-    }   //localizeRobot
+        if (!localized && mode == LocalizationMode.OneShot && currTime >= nextPendingTraceTime)
+        {
+            nextPendingTraceTime = currTime + PENDING_TRACE_INTERVAL;
+            tracer.traceInfo(
+                instanceName, "OneShot pending: vision=%s, cameraStill=%s, stable=%s%s",
+                visionPose != null? visionPose.id: "none", cameraStill, stable,
+                params.pendingInfoSupplier != null? ", " + params.pendingInfoSupplier.get(): "");
+        }
+
+        return localized;
+    }   //setRobotPose
+
+    /**
+     * This method calls the vision status callback, if any, when vision starts or stops seeing robot poses.
+     *
+     * @param seen specifies true if vision has robot poses, false if it has none.
+     */
+    private void updateVisionStatus(boolean seen)
+    {
+        if (seen != visionSeen)
+        {
+            visionSeen = seen;
+            if (params.visionStatusCallback != null) params.visionStatusCallback.accept(seen);
+        }
+    }   //updateVisionStatus
 
     /**
      * This method checks if the candidate localized pose has stayed within the stability tolerances for the
@@ -618,10 +635,12 @@ public class TrcVisionLocalizer
      */
     private void runLocalization()
     {
-        if (localizeRobot() && localizationMode == LocalizationMode.OneShot)
+        LocalizationMode mode = localizationMode;
+
+        if (localizeRobot(mode) && mode == LocalizationMode.OneShot)
         {
             // We are doing one-shot localization. It's done, turn it off.
-            setLocalizationMode(LocalizationMode.Disabled, false);
+            setLocalizationMode(LocalizationMode.Disabled, false, false);
         }
     }   //runLocalization
 
@@ -661,7 +680,7 @@ public class TrcVisionLocalizer
             {
                 tracer.traceInfo(
                     instanceName, "Odometry fault (count=%d): arming OneShot relocalization.", count);
-                setLocalizationMode(LocalizationMode.OneShot, false);
+                setLocalizationMode(LocalizationMode.OneShot, false, false);
                 faultRelocalize = true;
             }
         }

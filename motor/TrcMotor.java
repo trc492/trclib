@@ -526,7 +526,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         TrcPidController softwarePidCtrl = null;
         Double softwarePidTolerance = null;
         PowerCompensation powerComp = null;
-        double startValue = 0.0;
         // motorValue can be power, velocity, position or current depending on controlMode.
         double motorValue = 0.0;
         // duration is only applicable for Power, Velocity and Current.
@@ -2225,7 +2224,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
      * This method is called to set task parameters in an atomic operation.
      *
      * @param controlMode specifies motor control mode.
-     * @param startValue specifies current value (can be power, velocity, position or current depending on controlMode).
      * @param motorValue specifies motor value (can be power, velocity, position or current depending on controlMode).
      * @param duration specifies duration to run the motor in seconds.
      * @param completionEvent specifies the event to signal when completed.
@@ -2234,8 +2232,8 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
      * @param timeout specifies timeout in seconds for the operation (applicable for Position mode only).
      */
     private void setTaskParams(
-        ControlMode controlMode, double startValue, double motorValue, double duration, TrcEvent completionEvent,
-        boolean holdTarget, Double powerLimit, double timeout)
+        ControlMode controlMode, double motorValue, double duration, TrcEvent completionEvent, boolean holdTarget,
+        Double powerLimit, double timeout)
     {
         synchronized (taskParams)
         {
@@ -2243,7 +2241,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             taskParams.softwarePidCtrl = pidCtrlToUse(controlMode, softwarePidEnabled);
             taskParams.softwarePidTolerance = pidToleranceToUse(controlMode, softwarePidEnabled);
             taskParams.powerComp = powerCompToUse(controlMode, softwarePidEnabled);
-            taskParams.startValue = startValue;
             taskParams.motorValue = motorValue;
             taskParams.duration = duration;
             taskParams.notifyEvent = completionEvent;
@@ -2253,6 +2250,23 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             taskParams.timeout = timeout != 0.0? timeout + TrcTimer.getCurrentTime(): 0.0;
         }
     }   //setTaskParams
+
+    /**
+     * This method checks if the PID parameters needed for a closed-loop control mode have been set. Without them, the
+     * PID control task would fail on its own thread and stop all the tasks running on it.
+     *
+     * @param controlMode specifies the control mode to be used.
+     */
+    private void checkPidParameters(ControlMode controlMode)
+    {
+        if (controlMode == ControlMode.Velocity && velPidParams == null ||
+            controlMode == ControlMode.Position && posPidParams == null ||
+            controlMode == ControlMode.Current && currentPidParams == null)
+        {
+            throw new IllegalStateException(
+                instanceName + ": " + controlMode + " control needs " + controlMode + " PID parameters to be set.");
+        }
+    }   //checkPidParameters
 
     /**
      * This method sets the motor value. The value can be power, velocity or current. If the motor is not in the
@@ -2275,6 +2289,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         tracer.traceDebug(
             instanceName, "owner=%s, controlMode=%s, delay=%f, value=%f, duration=%f, event=%s",
             owner, controlMode, delay, value, duration, completionEvent);
+        checkPidParameters(controlMode);
         if (completionEvent != null)
         {
             completionEvent.clear();
@@ -2285,7 +2300,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
 
         if (validateOwnership(owner))
         {
-            double startValue;
             // Cancel previous operation if there is one but keep the physical motor running for a smoother transition.
             cancelTask(false);
             // Perform voltage compensation only on power control.
@@ -2293,12 +2307,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             // therefore a no-op.
             if (controlMode == ControlMode.Power)
             {
-                startValue = getPower();
                 value = voltageCompensation(value);
-            }
-            else
-            {
-                startValue = getVelocity();
             }
             // Perform hardware limit switch check.
             // If motor controller supports hardware limit switches, both lowerLimitSwitch and upperLimitSwitch should
@@ -2323,7 +2332,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
 
             // Hold target for velocity and current control modes.
             setTaskParams(
-                controlMode, startValue, value, duration, completionEvent, controlMode != ControlMode.Power, null, 0.0);
+                controlMode, value, duration, completionEvent, controlMode != ControlMode.Power, null, 0.0);
 
             if (delay > 0.0)
             {
@@ -2587,6 +2596,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         tracer.traceDebug(
             instanceName, "owner=%s, delay=%f, pos=%f, holdTarget=%s, powerLimit=%f, event=%s, timeout=%f",
             owner, delay, position, holdTarget, powerLimit, completionEvent, timeout);
+        checkPidParameters(ControlMode.Position);
         if (completionEvent != null)
         {
             completionEvent.clear();
@@ -2622,7 +2632,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             if (!stopIt)
             {
                 setTaskParams(
-                    ControlMode.Position, currPos, position, 0.0, completionEvent, holdTarget, powerLimit, timeout);
+                    ControlMode.Position, position, 0.0, completionEvent, holdTarget, powerLimit, timeout);
 
                 if (delay > 0.0)
                 {
