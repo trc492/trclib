@@ -231,6 +231,8 @@ public class TrcPidController
         double stallDetectionTimeout = 0.0;
         double stallErrorRateThreshold = 0.0;
         Double stallDetectionStartTime = null;
+        // Result of the last isStalled call, so that a stall is only traced when it starts.
+        boolean stalled = false;
         Double lowBangBangPower = null;
         Double highBangBangPower = null;
         Double bangBangExitError = null;
@@ -939,7 +941,7 @@ public class TrcPidController
                 else
                 {
                     stalled = currTime > pidCtrlState.stallDetectionStartTime + pidCtrlState.stallDetectionTimeout;
-                    if (stalled)
+                    if (stalled && !pidCtrlState.stalled)
                     {
                         tracer.traceInfo(
                             instanceName,
@@ -951,6 +953,7 @@ public class TrcPidController
                     }
                 }
             }
+            pidCtrlState.stalled = stalled;
         }
 
         return stalled;
