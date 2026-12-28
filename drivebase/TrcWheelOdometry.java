@@ -35,6 +35,7 @@ import java.util.function.Supplier;
 import trclib.pathdrive.TrcPose2d;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.sensor.TrcGyro;
+import trclib.timer.TrcTimer;
 
 /**
  * This class implements the odometry driver that tracks the robot with its drive wheels. It is a wrap of the WPILib
@@ -173,6 +174,8 @@ public class TrcWheelOdometry implements TrcDriveBaseOdometry
     private final WheelTracker<?, ?> wheelTracker;
     private Pose2d pose = new Pose2d();
     private TrcPose2d velocity = new TrcPose2d();
+    // Time since when the wheel or IMU readings are bad, null if they are good.
+    private Double badReadingStartTime = null;
 
     /**
      * Constructor: Creates an instance of the object.
@@ -236,9 +239,18 @@ public class TrcWheelOdometry implements TrcDriveBaseOdometry
         if (newPose != null)
         {
             pose = newPose;
+            if (badReadingStartTime != null)
+            {
+                tracer.traceWarn(
+                    moduleName, "Wheel and IMU readings are good again after %.3f sec.",
+                    TrcTimer.getCurrentTime() - badReadingStartTime);
+                badReadingStartTime = null;
+            }
         }
-        else
+        else if (badReadingStartTime == null)
         {
+            // Only report the first one, a failed encoder or IMU would flood the Driver Station.
+            badReadingStartTime = TrcTimer.getCurrentTime();
             tracer.traceErr(moduleName, "Bad wheel or IMU reading, keep the pose (%s).", pose);
         }
         velocity = wheelTracker.readVelocity();

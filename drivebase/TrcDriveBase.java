@@ -640,6 +640,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     // was set.
     private double poseSetTime = 0.0;
     private boolean poseJustSet = false;
+    // Time since when the readings of the odometry driver are bad, null if they are good.
+    private Double badOdometryStartTime = null;
     // Drive wheel velocity control.
     private final Object velocityControlLock = new Object();
     private DriveVelocityParams velocityParams = null;
@@ -858,6 +860,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             {
                 resetOdometry();
                 odometryStarting = true;
+                badOdometryStartTime = null;
             }
             odometryTaskObj.registerTask(TrcTaskMgr.TaskType.INPUT_TASK);
         }
@@ -2281,10 +2284,22 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             if (!Double.isFinite(currPose.x + currPose.y + currPose.angle) ||
                 !Double.isFinite(currVel.x + currVel.y + currVel.angle))
             {
-                // One bad reading would ruin the pose estimator for good.
-                tracer.traceErr(
-                    moduleName, "Bad odometry reading, keep the position (pose=%s, vel=%s).", currPose, currVel);
+                // One bad reading would ruin the pose estimator for good. Only report the first one, a failed device
+                // would flood the Driver Station.
+                if (badOdometryStartTime == null)
+                {
+                    badOdometryStartTime = currTime;
+                    tracer.traceErr(
+                        moduleName, "Bad odometry reading, keep the position (pose=%s, vel=%s).", currPose, currVel);
+                }
                 return;
+            }
+
+            if (badOdometryStartTime != null)
+            {
+                tracer.traceWarn(
+                    moduleName, "Odometry readings are good again after %.3f sec.", currTime - badOdometryStartTime);
+                badOdometryStartTime = null;
             }
 
             devicePose.pose = currPose.toPose2d();
