@@ -27,7 +27,6 @@ import org.wpilib.driverstation.GenericHID.RumbleType;
 
 import java.util.LinkedHashMap;
 
-import trclib.dataprocessor.TrcUtil;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcRobot;
 import trclib.robotcore.TrcTaskMgr;
@@ -51,16 +50,6 @@ import trclib.timer.TrcTimer;
  */
 public class TrcGamepad
 {
-    /**
-     * This enum specifies different drive modes.
-     */
-    public enum DriveMode
-    {
-        Tank,
-        Arcade,
-        Holonomic
-    }   //enum DriveMode
-
     /**
      * This enum specifies the gamepad buttons. A, B, X and Y are the bottom, right, left and top buttons, whatever is
      * printed on them. A gamepad may not have all of the buttons.
@@ -383,70 +372,6 @@ public class TrcGamepad
 
         return value;
     }   //getAnalogValue
-
-    /**
-     * This method reads the sticks and the triggers and returns the drive powers for all three degrees
-     * of robot movement.
-     *
-     * @param driveMode specifies the drive mode which determines the control mappings.
-     * @param doExp specifies true if the value should be raised exponentially, false otherwise. If the value is
-     *        raised exponentially, it gives you more precise control on the low end values.
-     * <p>The controls are used as they read, with no sign changes: the caller sets up the gamepad (axis inversion)
-     * so that they read in the robot frame. The sticks read right and down positive, so:
-     * setLeftStickInverted(true, true), setRightStickInverted(true, true) and setTriggerInverted(true). Then stick up
-     * drives forward, stick left drives left, and the left trigger (or the rotation stick to the left) turns left.</p>
-     *
-     * @return an array of 3 values for x (forward), y (left) and rotation (counter-clockwise) power in the robot
-     *         frame, unscaled (the caller applies any power scaling, e.g. slow drive).
-     */
-    public double[] getDriveInputs(DriveMode driveMode, boolean doExp)
-    {
-        double x = 0.0, y = 0.0, rot = 0.0;
-
-        switch (driveMode)
-        {
-            case Holonomic:
-                x = getAnalogValue(AnalogType.LeftStickY, doExp);
-                y = getAnalogValue(AnalogType.RightStickX, doExp);
-                rot = getAnalogValue(AnalogType.Triggers, doExp);
-                if (tracer.isMsgLevelEnabled(TrcDbgTrace.MsgLevel.DEBUG))
-                {
-                    tracer.traceMsg(instanceName, driveMode + ":x=" + x + ",y=" + y + ",rot=" + rot);
-                }
-                break;
-
-            case Arcade:
-                x = getAnalogValue(AnalogType.LeftStickY, doExp);
-                y = getAnalogValue(AnalogType.LeftStickX, doExp);
-                rot = getAnalogValue(AnalogType.RightStickX, doExp);
-                if (tracer.isMsgLevelEnabled(TrcDbgTrace.MsgLevel.DEBUG))
-                {
-                    tracer.traceMsg(instanceName, driveMode + ":x=" + x + ",y=" + y + ",rot=" + rot);
-                }
-                break;
-
-            case Tank:
-                double leftPower = getAnalogValue(AnalogType.LeftStickY, doExp);
-                double rightPower = getAnalogValue(AnalogType.RightStickY, doExp);
-                x = (leftPower + rightPower)/2.0;
-                y = 0.0;
-                rot = (rightPower - leftPower)/2.0;
-                if (tracer.isMsgLevelEnabled(TrcDbgTrace.MsgLevel.DEBUG))
-                {
-                    tracer.traceMsg(instanceName, driveMode + ":left=" + leftPower + ",right=" + rightPower);
-                }
-                break;
-        }
-
-        double mag = TrcUtil.magnitude(x, y);
-        if (mag > 1.0)
-        {
-            x /= mag;
-            y /= mag;
-        }
-
-        return new double[] { x, y, rot };
-    }   //getDriveInputs
 
     /**
      * This method sets the rumble output for the HID. It sets one rumble motor. Call it once for each motor to rumble
