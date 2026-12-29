@@ -620,6 +620,10 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     private final Stack<Odometry> referenceOdometryStack = new Stack<>();
     private DriveOrientation driveOrientation = DriveOrientation.Robot;
     private double fieldForwardHeading;
+    // Field oriented driving uses the heading of the odometry without vision corrections, so what is "forward" for the
+    // driver doesn't change when vision corrects the field position (guarded by odometry).
+    private double odometryHeading = 0.0;
+    private double fieldForwardOdometryHeading = 0.0;
 
     private String driveOwner = null;
     protected double stallStartTime = 0.0;
@@ -636,6 +640,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     // was set.
     private double poseSetTime = 0.0;
     private boolean poseJustSet = false;
+    // False after the odometry was reset: the heading then starts at 0 whichever way the robot faces.
+    private boolean fieldHeadingKnown = false;
     // Time since when the readings of the odometry driver are bad, null if they are good.
     private Double badOdometryStartTime = null;
     // Drive wheel velocity control.
@@ -745,12 +751,18 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     /**
      * This method sets the field forward heading to the specified heading. This is only applicable if the robot is in
      * FIELD mode.
+     *
+     * @param heading specifies the field heading in degrees that is "forward" for the driver.
      */
     public void setFieldForwardHeading(double heading)
     {
         if (driveOrientation == DriveOrientation.Field)
         {
-            fieldForwardHeading = heading;
+            synchronized (odometry)
+            {
+                fieldForwardHeading = heading;
+                fieldForwardOdometryHeading = odometryHeading - (odometry.position.angle - fieldForwardHeading);
+            }
         }
     }   //setFieldForwardHeading
 
@@ -764,7 +776,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //resetFieldForwardHeading
 
     /**
-     * This method sets the drive orientation mode.
+     * This method sets the drive orientation mode. For FIELD mode, set the field position of the robot first: changing
+     * it later doesn't change what is "forward" for the driver.
      *
      * @param orientation specifies the drive orientation (FIELD, ROBOT, INVERTED).
      * @param resetHeading specifies true to reset robot heading, false otherwise (only applicable for FIELD mode).
@@ -777,10 +790,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             driveOrientation = orientation;
             // If switching to FIELD oriented driving, reset robot heading so that the current robot heading is
             // "forward".
-            if (resetHeading)
-            {
-                resetFieldForwardHeading();
-            }
+            setFieldForwardHeading(resetHeading? getHeading(): fieldForwardHeading);
         }
         else
         {
@@ -797,9 +807,10 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     }   //getDriveOrientation
 
     /**
-     * This method returns robot heading to be maintained in teleop drive according to drive orientation mode.
+     * This method returns the robot heading relative to the driver's "forward" according to the drive orientation mode,
+     * for the gyroAngle parameter of holonomicDrive.
      *
-     * @return robot heading to be maintained, null if Robot Oriented.
+     * @return robot heading relative to the driver's "forward" in degrees, null if Robot Oriented.
      */
     public Double getDriveGyroAngle()
     {
@@ -808,7 +819,10 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
         switch (driveOrientation)
         {
             case Field:
-                angle = getHeading() - fieldForwardHeading;
+                synchronized (odometry)
+                {
+                    angle = odometryHeading - fieldForwardOdometryHeading;
+                }
                 break;
 
             case Inverted:
@@ -937,9 +951,11 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
                 // Setting position only, so keep the current robot heading. Don't change the caller's pose.
                 pose = new TrcPose2d(pose.x, pose.y, getHeading());
             }
+            boolean headingKnown = !positionOnly || fieldHeadingKnown;
             resetOdometry();
             odometry.setPositionAs(pose);
             poseEstimator.resetPose(pose.toPose2d());
+            fieldHeadingKnown = headingKnown;
         }
     }   //setFieldPosition
 
@@ -974,8 +990,27 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             odometry.position.angle += headingError;
             poseEstimator.resetPose(odometry.position.toPose2d());
             startPoseSetTime();
+            if (!positionOnly)
+            {
+                fieldHeadingKnown = true;
+            }
         }
     }   //correctFieldPosition
+
+    /**
+     * This method checks if the heading of the drive base is the robot's heading on the field, because the field
+     * position was set (e.g. by autonomous) or corrected since the odometry was last reset. If not, the heading is
+     * relative to where the robot was facing at the reset.
+     *
+     * @return true if the field heading is known, false otherwise.
+     */
+    public boolean isFieldHeadingKnown()
+    {
+        synchronized (odometry)
+        {
+            return fieldHeadingKnown;
+        }
+    }   //isFieldHeadingKnown
 
     /**
      * This method starts the time since when the robot's movement is known. It must be called when the field position
@@ -1315,6 +1350,7 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
             odometry.setAccelerationAs(new TrcPose2d());
             poseEstimator.resetPose(new Pose2d());
             startPoseSetTime();
+            fieldHeadingKnown = false;
         }
     }   //resetOdometry
 
@@ -2338,8 +2374,13 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
                 badOdometryStartTime = null;
             }
 
+            double prevDeviceHeading = devicePose.pose.getRotation().getDegrees();
             devicePose.pose = currPose.toPose2d();
-            if (odometryStarting)
+            if (!odometryStarting)
+            {
+                odometryHeading += TrcUtil.normalizeAngle(currPose.angle - prevDeviceHeading);
+            }
+            else
             {
                 // Start from here: the pose of the driver has nothing to do with the field position.
                 poseEstimator.resetPosition(

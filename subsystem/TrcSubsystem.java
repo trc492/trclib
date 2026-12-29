@@ -24,6 +24,7 @@ package trclib.subsystem;
 
 import java.util.ArrayList;
 
+import trclib.driverio.TrcDashboard;
 import trclib.robotcore.TrcDataLog;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
@@ -77,6 +78,7 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
     private static volatile double dataLogSlowInterval = DEF_DATA_LOG_SLOW_INTERVAL;
     private static double nextSlowDataLogTime = 0.0;
     protected final String instanceName;
+    protected final TrcDashboard dashboard = TrcDashboard.getInstance();
     private final Class<ButtonAction> buttonActionClass;
     private final Class<AnalogAction> analogActionClass;
 

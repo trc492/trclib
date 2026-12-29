@@ -471,7 +471,7 @@ public class TrcGamepadProfile
         gamepad.setExponent(exponent);
         // AltFunc may already be held.
         altFunc = altFuncButton != null && (gamepad.getButtons() & altFuncButton.mask) != 0;
-        traceProfile();
+        gamepad.tracer.traceInfo(gamepad.toString(), "Start profile " + id + ".");
         if (startHandler != null)
         {
             startHandler.run();
@@ -555,9 +555,10 @@ public class TrcGamepadProfile
     }   //updateAnalogControls
 
     /**
-     * This method prints what every button and analog control does to the trace log.
+     * This method prints what every button and analog control does to the trace log. It prints many lines, so call it
+     * when the profile is chosen, not when a robot mode starts.
      */
-    private void traceProfile()
+    public void traceProfile()
     {
         String prefix = gamepad + "." + id;
 

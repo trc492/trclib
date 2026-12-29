@@ -71,6 +71,8 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
     // WPILib uses meters, but any unit works for the kinematics. Everything here is in inches.
     private final SwerveDriveKinematics kinematics;
     private final double maxTurnVelocity;   //in degrees per second
+    // Owner that got exclusive access when X mode was enabled, null if none.
+    private String xModeOwner = null;
     private Double prevDriveTimestamp = null;
 
     /**
@@ -385,6 +387,38 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
             swerveModules[MotorIndex.BackRight.value].setSteerAngle(45.0);
         }
     }   //setXMode
+
+    /**
+     * This method turns the wheels into an X, so that it is hard to push the robot away, or ends it. While enabled, the
+     * owner has exclusive access to the drive base.
+     *
+     * @param owner specifies the ID string of the caller for checking ownership, can be null if caller is not
+     *        ownership aware.
+     * @param enabled specifies true to enable X mode, false to disable.
+     * @return true if the wheels are in X mode, false if it was disabled or somebody else owns the drive base.
+     */
+    public boolean setXModeEnabled(String owner, boolean enabled)
+    {
+        boolean xModeEnabled = false;
+
+        if (enabled)
+        {
+            if (owner != null && !hasOwnership(owner) && acquireExclusiveAccess(owner))
+            {
+                xModeOwner = owner;
+            }
+
+            xModeEnabled = validateOwnership(owner);
+            setXMode(owner);
+        }
+        else if (xModeOwner != null)
+        {
+            releaseExclusiveAccess(xModeOwner);
+            xModeOwner = null;
+        }
+
+        return xModeEnabled;
+    }   //setXModeEnabled
 
     /**
      * This method creates the object that reads the wheels of a swerve drive base for the wheel odometry.
