@@ -54,8 +54,17 @@ import trclib.timer.TrcTimer;
  * reading the hardware again. The robot code starts the task when the data log or the Dashboard subsystem status is
  * on; the values are written to the file only while a data log file is open.
  * </p>
+ * <p>
+ * Actions: a subsystem declares two enums for what the gamepads can do with it, ButtonAction for buttons and
+ * AnalogAction for sticks and triggers, and gives their classes to the constructor. A gamepad profile
+ * (TrcGamepadProfile) uses them to find the subsystem of an action, so there can only be one subsystem with the same
+ * action enum. A subsystem without actions of a kind uses NoAction.
+ * </p>
+ *
+ * @param <ButtonAction> specifies the enum of the button actions.
+ * @param <AnalogAction> specifies the enum of the analog actions.
  */
-public abstract class TrcSubsystem<Action>
+public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, AnalogAction extends Enum<AnalogAction>>
 {
     private static final String moduleName = TrcSubsystem.class.getSimpleName();
     private static final ArrayList<SubsystemInfo> subsystemList = new ArrayList<>();
@@ -68,19 +77,28 @@ public abstract class TrcSubsystem<Action>
     private static volatile double dataLogSlowInterval = DEF_DATA_LOG_SLOW_INTERVAL;
     private static double nextSlowDataLogTime = 0.0;
     protected final String instanceName;
+    private final Class<ButtonAction> buttonActionClass;
+    private final Class<AnalogAction> analogActionClass;
 
     private static class SubsystemInfo
     {
-        final TrcSubsystem<?> subsystem;
+        final TrcSubsystem<?, ?> subsystem;
         boolean needZeroCal;
 
-        SubsystemInfo(TrcSubsystem<?> subsystem, boolean needZeroCal)
+        SubsystemInfo(TrcSubsystem<?, ?> subsystem, boolean needZeroCal)
         {
             this.subsystem = subsystem;
             this.needZeroCal = needZeroCal;
         }   //SubsystemInfo
 
     }   //class SubsystemInfo
+
+    /**
+     * This enum is used by subsystems that have no button actions or no analog actions.
+     */
+    public enum NoAction
+    {
+    }   //enum NoAction
 
     /**
      * This enum specifies the tune actions that move a tune item (see performTuneAction).
@@ -117,20 +135,23 @@ public abstract class TrcSubsystem<Action>
     public abstract void resetState();
 
     /**
-     * This method is called when gamepad analog control is operated on the subsystem.
+     * This method performs a button action.
      *
-     * @param altFunc specifies true if the gamepad AltFunc button is pressed, false otherwise.
-     * @param inputs specifies an array of analog values.
+     * @param action specifies the button action to perform.
+     * @param pressed specifies true to start the action, false to end it. An action that is only run once when the
+     *        button is pressed (TrcGamepadProfile.registerButtonAction) is only called with true.
      */
-    public abstract void subsystemControl(boolean altFunc, double... inputs);
+    public abstract void subsystemAction(ButtonAction action, boolean pressed);
 
     /**
-     * This method is called to perform the subsystem action.
+     * This method performs an analog action. A gamepad profile calls it on every slow loop, and with zeros when it
+     * stops controlling the robot.
      *
-     * @param action specifies the subsystem action to perform.
-     * @param context specifies the context object for the action.
+     * @param action specifies the analog action to perform.
+     * @param inputs specifies the values of the analog controls (-1.0 to 1.0) in the order described by the action. The
+     *        array is reused, don't keep it.
      */
-    public abstract void subsystemAction(Action action, Object context);
+    public abstract void subsystemControl(AnalogAction action, double... inputs);
 
     /**
      * This method is called to move the tune item if the subsystem owns it, after its tune parameters were applied
@@ -192,10 +213,30 @@ public abstract class TrcSubsystem<Action>
      *
      * @param instanceName specifies the hardware name.
      * @param needZeroCal specifies true if the subsystem needs zero calibration, false otherwise.
+     * @param buttonActionClass specifies the class of the button action enum, NoAction.class if there is none.
+     * @param analogActionClass specifies the class of the analog action enum, NoAction.class if there is none.
      */
-    public TrcSubsystem(String instanceName, boolean needZeroCal)
+    public TrcSubsystem(
+        String instanceName, boolean needZeroCal, Class<ButtonAction> buttonActionClass,
+        Class<AnalogAction> analogActionClass)
     {
+        for (SubsystemInfo subsystemInfo: subsystemList)
+        {
+            TrcSubsystem<?, ?> subsystem = subsystemInfo.subsystem;
+
+            if (buttonActionClass != (Class<?>) NoAction.class &&
+                    subsystem.buttonActionClass == (Class<?>) buttonActionClass ||
+                analogActionClass != (Class<?>) NoAction.class &&
+                    subsystem.analogActionClass == (Class<?>) analogActionClass)
+            {
+                throw new IllegalStateException(
+                    instanceName + " uses the same action enum as " + subsystem.instanceName + ".");
+            }
+        }
+
         this.instanceName = instanceName;
+        this.buttonActionClass = buttonActionClass;
+        this.analogActionClass = analogActionClass;
         subsystemList.add(new SubsystemInfo(this, needZeroCal));
     }   //TrcSubsystem
 
@@ -237,7 +278,7 @@ public abstract class TrcSubsystem<Action>
      * @param name specifies the subsystem name to look for.
      * @return subsystem matching the given name.
      */
-    public static TrcSubsystem<?> getSubsystem(String name)
+    public static TrcSubsystem<?, ?> getSubsystem(String name)
     {
         for (SubsystemInfo subsystemInfo: subsystemList)
         {
@@ -249,6 +290,81 @@ public abstract class TrcSubsystem<Action>
 
         return null;
     }   //getSubsystem
+
+    /**
+     * This method returns the subsystem that has the given button action.
+     *
+     * @param action specifies the button action.
+     * @return subsystem of the action, null if the robot doesn't have it.
+     */
+    public static TrcSubsystem<?, ?> getSubsystemOfButtonAction(Enum<?> action)
+    {
+        return getSubsystemOfAction(action, true);
+    }   //getSubsystemOfButtonAction
+
+    /**
+     * This method returns the subsystem that has the given analog action.
+     *
+     * @param action specifies the analog action.
+     * @return subsystem of the action, null if the robot doesn't have it.
+     */
+    public static TrcSubsystem<?, ?> getSubsystemOfAnalogAction(Enum<?> action)
+    {
+        return getSubsystemOfAction(action, false);
+    }   //getSubsystemOfAnalogAction
+
+    /**
+     * This method returns the subsystem that has the given action.
+     *
+     * @param action specifies the action.
+     * @param isButtonAction specifies true if it must be a button action, false if it must be an analog action.
+     * @return subsystem of the action, null if the robot doesn't have it.
+     */
+    private static TrcSubsystem<?, ?> getSubsystemOfAction(Enum<?> action, boolean isButtonAction)
+    {
+        Class<?> actionClass = action.getDeclaringClass();
+
+        for (SubsystemInfo subsystemInfo: subsystemList)
+        {
+            TrcSubsystem<?, ?> subsystem = subsystemInfo.subsystem;
+
+            if (actionClass == (isButtonAction? subsystem.buttonActionClass: subsystem.analogActionClass))
+            {
+                return subsystem;
+            }
+            else if (actionClass == (isButtonAction? subsystem.analogActionClass: subsystem.buttonActionClass))
+            {
+                throw new IllegalArgumentException(
+                    subsystem.instanceName + "." + action + " is not " +
+                    (isButtonAction? "a button": "an analog") + " action.");
+            }
+        }
+
+        return null;
+    }   //getSubsystemOfAction
+
+    /**
+     * This method performs a button action of this subsystem. It is for callers that don't know the type of the action.
+     *
+     * @param action specifies the button action to perform.
+     * @param pressed specifies true to start the action, false to end it.
+     */
+    public final void performButtonAction(Enum<?> action, boolean pressed)
+    {
+        subsystemAction(buttonActionClass.cast(action), pressed);
+    }   //performButtonAction
+
+    /**
+     * This method performs an analog action of this subsystem. It is for callers that don't know the type of the
+     * action.
+     *
+     * @param action specifies the analog action to perform.
+     * @param inputs specifies the values of the analog controls in the order described by the action.
+     */
+    public final void performAnalogAction(Enum<?> action, double... inputs)
+    {
+        subsystemControl(analogActionClass.cast(action), inputs);
+    }   //performAnalogAction
 
     /**
      * This method enumerates all subsystems and calls their cancel method.
