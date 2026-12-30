@@ -76,9 +76,10 @@ import trclib.timer.TrcTimer;
  *       shows kA.</li>
  *   <li>Forward then backward: the robot comes back to about where it started, and kS, kV and kA are measured in
  *       both directions.</li>
- *   <li>A run ends when the wheels have traveled the test distance on average, or after the run timeout. The robot
- *       needs a clear run of the test distance in front of it. In a strafe the robot travels less than its
- *       wheels because the rollers slip; in a turn the wheels travel the test distance along their arcs.</li>
+ *   <li>A run ends when the wheels will have traveled the test distance on average once the robot has stopped, or
+ *       after the run timeout. The robot needs a clear run of the test distance in front of it. In a strafe the robot
+ *       travels less than its wheels because the rollers slip; in a turn the wheels travel the test distance along
+ *       their arcs.</li>
  *   <li>With a start offset (Params.setStartOffset), the robot first drives slowly forward by that distance, e.g.
  *       from a start position against a wall to where it has room to turn in place. All runs start from there.</li>
  *   <li>The robot stands still for one second before the first run (the battery voltage read then is the resting
@@ -121,6 +122,9 @@ public class CmdDriveCharacterization extends TrcCommand
     // Voltage of the slow turns to a heading before and after the strafe test, and of the start offset move.
     private static final double HEADING_TURN_VOLTAGE    = 3.0;      //in volts
     private static final double START_OFFSET_VOLTAGE    = 3.0;      //in volts
+    // How hard the robot brakes, about half of what the tires can do. A run ends early enough to stop within its
+    // distance.
+    private static final double STOP_DECELERATION       = 200.0;    //in inches per second squared
     // Pause before the first run and between runs, so the robot comes to a stop and the battery recovers.
     private static final double REST_TIME               = 1.0;      //in seconds
     // TrcRobot.getBatteryVoltage may not be cached, so it is not read every loop.
@@ -393,6 +397,8 @@ public class CmdDriveCharacterization extends TrcCommand
     private volatile int sampleRun = -1;
     private volatile double runStartTime = 0.0;
     private volatile double batteryVoltage = 0.0;
+    // Test distance minus how far the robot went past the start offset.
+    private double runDistance = 0.0;
     // Results of the fit.
     private Fit fit = null;
     private Fit[] testFits = null;
@@ -633,6 +639,12 @@ public class CmdDriveCharacterization extends TrcCommand
                     {
                         restingVoltage = batteryVoltage;
                         startHeading = driveBase.getHeading();
+                        runDistance = params.testDistance;
+                        if (params.startOffset > 0.0)
+                        {
+                            // The robot has less room in front of it if it took a while to stop.
+                            runDistance -= Math.max(getWheelTravel() - params.startOffset, 0.0);
+                        }
                     }
                     // Mark the wheel positions to measure in RUN how far the wheels travelled, start the run clock,
                     // and tell the logger which run the samples belong to.
@@ -646,12 +658,15 @@ public class CmdDriveCharacterization extends TrcCommand
                 case RUN:
                     // Apply the run's voltage: the ramp (rampRate times the time since the run started) or the step
                     // (stepVoltage). Motors take power, so the voltage is divided by the battery voltage; the sign
-                    // gives the direction. The run ends when the wheels have travelled testDistance on average (or
-                    // at runTimeout); then the robot rests for REST_TIME before the next run, or the fit starts.
+                    // gives the direction. The run ends when the wheels will have travelled runDistance on average by
+                    // the time the robot has stopped (or at runTimeout); then the robot rests for REST_TIME before the
+                    // next run, or the fit starts.
                     Run run = runs[runIndex];
                     double runTime = currTime - runStartTime;
                     double voltage = run.dynamic? params.stepVoltage: params.rampRate*runTime;
                     double travel = getWheelTravel();
+                    double speed = getWheelSpeed();
+                    double stopDistance = speed*speed/(2.0*STOP_DECELERATION);
 
                     drive(run.test, TrcUtil.clipRange(voltage/batteryVoltage)*run.direction);
                     // The battery voltage drops most under the dynamic step: remember the lowest reading.
@@ -661,11 +676,11 @@ public class CmdDriveCharacterization extends TrcCommand
                             minLoadVoltage == null? batteryVoltage: Math.min(minLoadVoltage, batteryVoltage);
                     }
 
-                    if (travel >= params.testDistance || runTime >= params.runTimeout)
+                    if (travel + stopDistance >= runDistance || runTime >= params.runTimeout)
                     {
                         driveBase.stop();
                         sampleRun = -1;
-                        if (travel < params.testDistance)
+                        if (travel + stopDistance < runDistance)
                         {
                             tracer.traceWarn(
                                 instanceName, "%s timed out after %.1f s at %.1f in.", run, runTime, travel);
@@ -832,6 +847,23 @@ public class CmdDriveCharacterization extends TrcCommand
 
         return travel/wheelMotors.length;
     }   //getWheelTravel
+
+    /**
+     * This method returns how fast the wheels are turning, averaged over all wheels.
+     *
+     * @return average wheel speed in inches per second.
+     */
+    private double getWheelSpeed()
+    {
+        double speed = 0.0;
+
+        for (TrcMotor motor: wheelMotors)
+        {
+            speed += Math.abs(motor.getVelocity()*posScale);
+        }
+
+        return speed/wheelMotors.length;
+    }   //getWheelSpeed
 
     /**
      * This method stops the robot and the recording, and restores drive velocity control if it was on.
@@ -1039,6 +1071,7 @@ public class CmdDriveCharacterization extends TrcCommand
         tracer.traceInfo(
             instanceName, "kP=%s V per in/s (LQR: maxVelError=%.1f in/s, maxControlEffort=%.1f V, period=%.3f s).",
             kP, params.maxVelError, params.maxControlEffort, params.controlPeriod);
+        reportMotorControllerGains(allFit);
         tracer.traceInfo(instanceName, "Top straight wheel speed: %.1f in/s at %.2f V.", topSpeed, topSpeedBattery);
         if (maxWheelVelocity != null)
         {
@@ -1051,6 +1084,28 @@ public class CmdDriveCharacterization extends TrcCommand
             tracer.traceInfo(instanceName, "maxWheelVelocity not computed (needs minBatteryVoltage and a usable fit).");
         }
     }   //report
+
+    /**
+     * This method writes the recommended gains in the units of the motor controllers to the trace log, if drive
+     * velocity control runs in the motor controllers: they need the gains per motor unit (e.g. rotation) instead of per
+     * inch.
+     *
+     * @param allFit specifies the fit pooled over the straight and turn tests.
+     */
+    private void reportMotorControllerGains(Fit allFit)
+    {
+        TrcDriveBase.DriveVelocityParams velParams = driveBase.getDriveVelocityParams();
+
+        if (velParams != null && !velParams.softwarePidEnabled && allFit != null && kP != null)
+        {
+            double scale = wheelMotors[0].getMotorSensorScale();
+
+            tracer.traceInfo(
+                instanceName,
+                "For the motor controllers (volts per motor unit, %.4f in each): kS=%.4f, kV=%.5f, kA=%.5f, kP=%.4f.",
+                scale, allFit.kS, allFit.kV*scale, allFit.kA*scale, kP*scale);
+        }
+    }   //reportMotorControllerGains
 
     /**
      * This method warns about a fit that is missing or doesn't look physical.

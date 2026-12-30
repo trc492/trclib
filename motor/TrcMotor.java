@@ -1401,6 +1401,16 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     }   //setMotorSensorScaleAndOffset
 
     /**
+     * This method returns the scale for translating the motor controller's own position units to real world units.
+     *
+     * @return real world units per motor controller unit.
+     */
+    public double getMotorSensorScale()
+    {
+        return sensorScale;
+    }   //getMotorSensorScale
+
+    /**
      * This method sets the scale and offset for translating the motor controller's own position units to real world
      * units, even when an external encoder exists.
      *

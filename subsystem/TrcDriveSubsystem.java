@@ -22,20 +22,26 @@
 
 package trclib.subsystem;
 
+import trclib.command.CmdDriveCharacterization;
 import trclib.controller.TrcPidController;
 import trclib.dataprocessor.TrcUtil;
 import trclib.dataprocessor.TrcWarpSpace;
 import trclib.drivebase.TrcDriveBase;
 import trclib.drivebase.TrcDriveBase.DriveOrientation;
 import trclib.drivebase.TrcDriveBase.MotorIndex;
+import trclib.drivebase.TrcMecanumDrive;
 import trclib.drivebase.TrcSwerveDrive;
 import trclib.drivebase.TrcSwerveModule;
+import trclib.drivebase.TrcSwerveSteerCalibration;
+import trclib.drivebase.TrcSwerveSteerTuner;
+import trclib.drivebase.TrcTestArea;
 import trclib.motor.TrcMotor;
 import trclib.pathdrive.TrcPidDrive;
 import trclib.pathdrive.TrcPose2d;
 import trclib.pathdrive.TrcPurePursuitDrive;
 import trclib.robotcore.TrcDataLog;
 import trclib.robotcore.TrcDbgTrace;
+import trclib.robotcore.TrcEvent;
 import trclib.sensor.TrcEncoder;
 import trclib.sensor.TrcGyro;
 
@@ -43,6 +49,27 @@ import trclib.sensor.TrcGyro;
  * This class implements a platform independent drive base subsystem: what the driver can do with the drive base (see
  * ButtonAction and AnalogAction). It works with any type of drive base. The robot code extends it, creates the drive
  * base of its robot and calls setDriveBase in its constructor. Without a drive base, the actions do nothing.
+ * <p>
+ * Tune items (see TrcSubsystem), the instance name plus a suffix, e.g. "DriveBase.X". THE ROBOT MOVES with all of them
+ * except SteerZero, so it must have room. While it does, the sticks do nothing.
+ * <ul>
+ *   <li>".X", ".Y" and ".Turn" tune the PID controllers of the Pure Pursuit drive. Locking the heading uses the same
+ *       turn controller. Loading the parameters makes the current robot pose the origin. GoToTarget and NextTargetUp
+ *       drive to the tune target, NextTargetDown drives back to the origin. The target is the distance from the origin
+ *       in inches forward (X) or left (Y), or the angle in degrees counter-clockwise (Turn). X and Y share one
+ *       tolerance.</li>
+ *   <li>".Characterize" measures the gains of the drive velocity control and the max wheel velocity (see
+ *       CmdDriveCharacterization). It needs drive motors that report inches. The robot starts with its back against one
+ *       end of the test area, centered, facing down its length (see TrcTestArea and the test area Dashboard keys).
+ *       GoToTarget runs it. The results are in the trace log and on the Dashboard, they aren't applied.</li>
+ *   <li>".SteerZero" (swerve drive only) calibrates the steer zeros. Loading it stops the steer motors, so the wheels
+ *       can be pointed straight forward by hand. GoToTarget then reads the steer encoders, and saves and applies the
+ *       zeros.</li>
+ *   <li>".SteerManualTunePid" (swerve drive only) tunes the PID controllers of all steer motors while the wheels are
+ *       loaded (see TrcSwerveSteerTuner). It starts where Characterize does. GoToTarget makes the robot roll back and
+ *       forth in the test area while its wheels keep steering. GoToTarget while it runs applies changed parameters. The
+ *       graph shows the wheel that is furthest from its target.</li>
+ * </ul>
  */
 public abstract class TrcDriveSubsystem
     extends TrcSubsystem<TrcDriveSubsystem.ButtonAction, TrcDriveSubsystem.AnalogAction>
@@ -107,7 +134,23 @@ public abstract class TrcDriveSubsystem
     public static final String DBKEY_XPID_INFO              = "DriveBase/XPidInfo";         //String
     public static final String DBKEY_YPID_INFO              = "DriveBase/YPidInfo";         //String
     public static final String DBKEY_TURNPID_INFO           = "DriveBase/TurnPidInfo";      //String
+    // Dashboard keys of the test area for the tune items: the clear floor, its length is the longer side.
+    public static final String DBKEY_TEST_AREA_LENGTH       = "Test/AreaLength";            //Number, in inches
+    public static final String DBKEY_TEST_AREA_WIDTH        = "Test/AreaWidth";             //Number, in inches
+    // Voltage of a battery at rest that the team would replace, for the max wheel velocity.
+    public static final String DBKEY_MIN_BATTERY_VOLTAGE    = "Test/MinBatteryVoltage";     //Number, in volts
     private static final String GRAPH_KEY_PREFIX            = "DriveGraph/";
+    private static final String TUNE_X_SUFFIX               = ".X";
+    private static final String TUNE_Y_SUFFIX               = ".Y";
+    private static final String TUNE_TURN_SUFFIX            = ".Turn";
+    private static final String TUNE_CHARACTERIZE_SUFFIX    = ".Characterize";
+    private static final String TUNE_STEER_ZERO_SUFFIX      = ".SteerZero";
+    private static final String TUNE_STEER_PID_SUFFIX       = ".SteerManualTunePid";
+    private static final double DEF_TUNE_DRIVE_TARGET       = 24.0;     //in inches
+    private static final double DEF_TUNE_TURN_TARGET        = 90.0;     //in degrees
+
+    private static final double STEER_ZERO_SAMPLE_TIME      = 1.0;      //in seconds
+    public static final double DEF_MIN_BATTERY_VOLTAGE      = 12.0;     //in volts
 
     public static final double DEF_DRIVE_NORMAL_SCALE       = 1.0;
     public static final double DEF_DRIVE_SLOW_SCALE         = 0.2;
@@ -130,6 +173,23 @@ public abstract class TrcDriveSubsystem
     private boolean xModeEnabled = false;
     // Field heading the robot is turning to, null if none.
     private Double lockedHeading = null;
+    // Tuning. A tune move owns the drive base, so the sticks can't disturb it.
+    private final String tuneOwner = instanceName + ".tune";
+    private double drivePidTolerance = 0.0;
+    private double turnPidTolerance = 0.0;
+    private TrcPose2d tuneOrigin = null;
+    // Where the robot is driving to: the tune target or 0 (the origin).
+    private double tuneGoal = 0.0;
+    // Signaled when the tune move is done, null if there is none.
+    private TrcEvent tuneEvent = null;
+    private CmdDriveCharacterization characterization = null;
+    // True if there is a status or a result to show.
+    private boolean characterizationStarted = false;
+    // Null if the drive base can't do it.
+    private TrcSwerveSteerCalibration steerCalibration = null;
+    private TrcSwerveSteerTuner steerTuner = null;
+    // True while the wheels are being pointed forward by hand.
+    private boolean steerZeroAligning = false;
     // Data log entries (see updateDataLog).
     // Robot field pose: AdvantageScope shows it on its field views and replays the robot's movement on the game field.
     private final TrcDataLog.Pose2dEntry poseEntry = new TrcDataLog.Pose2dEntry(instanceName + "/pose");
@@ -190,10 +250,11 @@ public abstract class TrcDriveSubsystem
      * @param imu specifies the gyro for the status, null if none.
      * @param steerEncoders specifies the absolute steer encoders of a swerve drive for the status, in MotorIndex order,
      *        null if none.
+     * @param steerCalibration specifies the steer zero calibration of a swerve drive, null if none.
      */
     protected void setDriveBase(
         TrcDriveBase driveBase, TrcDriveBase.BaseParams baseParams, TrcPurePursuitDrive purePursuitDrive,
-        TrcPidDrive pidDrive, TrcGyro imu, TrcEncoder[] steerEncoders)
+        TrcPidDrive pidDrive, TrcGyro imu, TrcEncoder[] steerEncoders, TrcSwerveSteerCalibration steerCalibration)
     {
         this.driveBase = driveBase;
         this.swerveDrive = driveBase instanceof TrcSwerveDrive? (TrcSwerveDrive) driveBase: null;
@@ -202,8 +263,12 @@ public abstract class TrcDriveSubsystem
         this.pidDrive = pidDrive;
         this.imu = imu;
         this.steerEncoders = steerEncoders;
+        this.steerCalibration = steerCalibration;
+        characterization = new CmdDriveCharacterization(instanceName + ".characterization", driveBase);
         turnPidCtrl = purePursuitDrive != null? purePursuitDrive.getTurnPidCtrl(): null;
         showPidDrive = purePursuitDrive == null;
+        drivePidTolerance = baseParams.drivePidTolerance;
+        turnPidTolerance = baseParams.turnPidTolerance;
 
         driveMotors = driveBase.getMotors();
         driveValues = new double[driveMotors.length];
@@ -221,6 +286,7 @@ public abstract class TrcDriveSubsystem
             steerValues = new double[steerMotors.length];
             steerAngleKeys = createGraphKeys(steerMotors, "/Angle");
             steerTargetKeys = createGraphKeys(steerMotors, "/TargetAngle");
+            steerTuner = new TrcSwerveSteerTuner(instanceName + ".steerTuner", driveBase, steerMotors);
         }
 
         setSlowDrive(false);
@@ -326,6 +392,11 @@ public abstract class TrcDriveSubsystem
      */
     private void drive(double forward, double left, double turn)
     {
+        if (isTuneItemUsingDriveBase())
+        {
+            return;
+        }
+
         if (forward != 0.0 || left != 0.0 || turn != 0.0)
         {
             exitXMode();
@@ -413,14 +484,15 @@ public abstract class TrcDriveSubsystem
     //
 
     /**
-     * This method ends X mode and unlocks the heading. If the subclass overrides it to cancel more, it must call this
-     * method first.
+     * This method ends X mode, unlocks the heading and stops tuning. If the subclass overrides it to cancel more,
+     * it must call this method first.
      */
     @Override
     public void cancel()
     {
         lockedHeading = null;
         exitXMode();
+        stopTuning();
     }   //cancel
 
     /**
@@ -769,5 +841,520 @@ public abstract class TrcDriveSubsystem
             }
         }
     }   //showGraphs
+
+    /**
+     * This method performs a tune action. The class description says what it does for each tune item.
+     *
+     * @param action specifies the tune action to perform.
+     * @param tuneItemName specifies the name of the tune item.
+     */
+    @Override
+    public void tuneSubsystem(TuneAction action, String tuneItemName)
+    {
+        if (!ownsTuneItem(tuneItemName))
+        {
+            return;
+        }
+
+        if (action == TuneAction.Stop)
+        {
+            stopTuning();
+            driveTracer.traceInfo(instanceName, ">>>>> Tune %s: stopped.", tuneItemName);
+        }
+        else if (getTunePidCtrl(tuneItemName) != null)
+        {
+            startTuneMove(tuneItemName, action == TuneAction.NextTargetDown? 0.0: getTuneTarget());
+        }
+        else if (action == TuneAction.GoToTarget)
+        {
+            if (isTuneItem(tuneItemName, TUNE_CHARACTERIZE_SUFFIX))
+            {
+                startCharacterization();
+            }
+            else if (isTuneItem(tuneItemName, TUNE_STEER_ZERO_SUFFIX))
+            {
+                startSteerZeroSampling();
+            }
+            else
+            {
+                startSteerTuner();
+            }
+        }
+    }   //tuneSubsystem
+
+    /**
+     * This method shows the parameters of a tune item on the Dashboard and prepares it: the current robot pose becomes
+     * the origin of the tune moves, or the steer motors are stopped for the steer zero calibration. Loading any tune
+     * item, also one of another subsystem, stops the robot if it is still driving for the last one.
+     *
+     * @param tuneItemName specifies the name of the tune item.
+     */
+    @Override
+    public void updateParamsToDashboard(String tuneItemName)
+    {
+        TrcPidController pidCtrl = getTunePidCtrl(tuneItemName);
+
+        stopTuning();
+        if (pidCtrl != null)
+        {
+            boolean isTurn = isTuneItem(tuneItemName, TUNE_TURN_SUFFIX);
+
+            tuneOrigin = driveBase.getFieldPosition();
+            tuneGoal = 0.0;
+            putTuneParams(
+                new TrcMotor.PidParams()
+                    .setPidCoefficients(pidCtrl.getPidCoefficients())
+                    .setPidControlParams(isTurn? turnPidTolerance: drivePidTolerance, true),
+                isTurn? DEF_TUNE_TURN_TARGET: DEF_TUNE_DRIVE_TARGET, () -> getTunePosition(tuneItemName),
+                () -> tuneGoal);
+            driveTracer.traceInfo(instanceName, ">>>>> Tune %s: origin=%s", tuneItemName, tuneOrigin);
+        }
+        else if (steerTuner != null && isTuneItem(tuneItemName, TUNE_STEER_PID_SUFFIX))
+        {
+            putTuneParams(
+                steerMotors[0].getPositionPidParameters(), 0.0,
+                () -> steerTuner.getWorstTarget() + steerTuner.getWorstError(), steerTuner::getWorstTarget);
+        }
+        else if (steerCalibration != null && steerMotors != null && isTuneItem(tuneItemName, TUNE_STEER_ZERO_SUFFIX))
+        {
+            startSteerZeroAligning();
+        }
+    }   //updateParamsToDashboard
+
+    /**
+     * This method applies the tune parameters on the Dashboard to a tune item. It doesn't move the robot. The Pure
+     * Pursuit PID controllers have no FeedForward, so its coefficients are ignored. Characterize and SteerZero have no
+     * tune parameters.
+     *
+     * @param tuneItemName specifies the name of the tune item.
+     */
+    @Override
+    public void updateParamsFromDashboard(String tuneItemName)
+    {
+        TrcMotor.PidParams pidParams;
+
+        if (getTunePidCtrl(tuneItemName) != null)
+        {
+            pidParams = getTuneParams();
+            if (isTuneItem(tuneItemName, TUNE_X_SUFFIX))
+            {
+                purePursuitDrive.setXPositionPidCoefficients(pidParams.pidCoeffs);
+            }
+            else if (isTuneItem(tuneItemName, TUNE_Y_SUFFIX))
+            {
+                purePursuitDrive.setYPositionPidCoefficients(pidParams.pidCoeffs);
+            }
+            else
+            {
+                purePursuitDrive.setTurnPidCoefficients(pidParams.pidCoeffs);
+            }
+
+            if (isTuneItem(tuneItemName, TUNE_TURN_SUFFIX))
+            {
+                turnPidTolerance = pidParams.pidTolerance;
+                purePursuitDrive.setTurnTolerance(turnPidTolerance);
+            }
+            else
+            {
+                drivePidTolerance = pidParams.pidTolerance;
+                purePursuitDrive.setPositionTolerance(drivePidTolerance);
+            }
+        }
+        else if (steerTuner != null && isTuneItem(tuneItemName, TUNE_STEER_PID_SUFFIX))
+        {
+            TrcMotor.PidParams currParams = steerMotors[0].getPositionPidParameters();
+
+            pidParams = getTuneParams();
+            // The Dashboard doesn't have these.
+            pidParams.setVoltageGainEnabled(currParams.voltageGainEnabled);
+            pidParams.staticFrictionRamp = currParams.staticFrictionRamp;
+            for (TrcMotor motor: steerMotors)
+            {
+                motor.setPositionPidParameters(pidParams, null);
+            }
+        }
+        else
+        {
+            return;
+        }
+
+        driveTracer.traceInfo(instanceName, "Tune %s: %s", tuneItemName, pidParams);
+    }   //updateParamsFromDashboard
+
+    /**
+     * This method shows what to do next, the progress or the results of the selected tune item on the Dashboard, if it
+     * is Characterize, SteerZero or SteerManualTunePid. Call it on every slow loop while tuning.
+     *
+     * @param lineNum specifies the first Dashboard line to use.
+     * @return next available Dashboard line.
+     */
+    public int displayTuneStatus(int lineNum)
+    {
+        String tuneItemName = getTuneItemName();
+
+        if (tuneItemName == null || !ownsTuneItem(tuneItemName))
+        {
+            return lineNum;
+        }
+
+        if (isTuneItem(tuneItemName, TUNE_CHARACTERIZE_SUFFIX))
+        {
+            if (characterizationStarted)
+            {
+                lineNum = characterization.displayStatus(lineNum);
+            }
+            else
+            {
+                lineNum = displayTestArea(lineNum, getCharacterizationArea());
+            }
+        }
+        else if (isTuneItem(tuneItemName, TUNE_STEER_ZERO_SUFFIX))
+        {
+            if (steerCalibration.isActive())
+            {
+                lineNum = steerCalibration.displayProgress(lineNum);
+            }
+            else
+            {
+                dashboard.displayPrintf(
+                    lineNum++, "SteerZero: %s",
+                    steerZeroAligning?
+                        "point all wheels straight forward by hand, then GoToTarget.":
+                        "done or stopped, load it to do it again.");
+            }
+        }
+        else if (isTuneItem(tuneItemName, TUNE_STEER_PID_SUFFIX))
+        {
+            if (steerTuner.isActive())
+            {
+                lineNum = steerTuner.displayStatus(lineNum);
+            }
+            else
+            {
+                lineNum = displayTestArea(lineNum, getTestArea(false, false));
+            }
+        }
+
+        return lineNum;
+    }   //displayTuneStatus
+
+    /**
+     * This method shows on the Dashboard where to put the robot in the test area and how far it will drive, or why the
+     * test area can't be used.
+     *
+     * @param lineNum specifies the Dashboard line to use.
+     * @param testArea specifies the test area layout.
+     * @return next available Dashboard line.
+     */
+    private int displayTestArea(int lineNum, TrcTestArea testArea)
+    {
+        dashboard.displayPrintf(
+            lineNum++, "Tune: %s",
+            testArea.error != null?
+                testArea.error + ".":
+                String.format(
+                    "robot's back against the area end, centered. It drives %.0f in forward.",
+                    testArea.startOffset + testArea.runDistance));
+
+        return lineNum;
+    }   //displayTestArea
+
+    /**
+     * This method returns the layout of the test area on the Dashboard.
+     *
+     * @param turnsInPlace specifies true if the test turns the robot in place at the start position.
+     * @param strafes specifies true if the test also strafes.
+     * @return test area layout.
+     */
+    private TrcTestArea getTestArea(boolean turnsInPlace, boolean strafes)
+    {
+        return new TrcTestArea(
+            dashboard.getNumber(DBKEY_TEST_AREA_LENGTH, 0.0), dashboard.getNumber(DBKEY_TEST_AREA_WIDTH, 0.0),
+            baseParams.robotLength, baseParams.robotWidth, turnsInPlace, strafes);
+    }   //getTestArea
+
+    /**
+     * This method returns the test area layout for the characterization.
+     *
+     * @return test area layout.
+     */
+    private TrcTestArea getCharacterizationArea()
+    {
+        // The characterization strafes with mecanum wheels only.
+        return getTestArea(true, driveBase instanceof TrcMecanumDrive);
+    }   //getCharacterizationArea
+
+    /**
+     * This method starts the drive characterization. It runs by itself until it is done or stopped.
+     */
+    private void startCharacterization()
+    {
+        TrcTestArea testArea = getCharacterizationArea();
+
+        if (!characterization.isActive() && isReadyForTestArea(testArea))
+        {
+            characterization.setParams(
+                new CmdDriveCharacterization.Params(testArea.runDistance)
+                    .setStartOffset(testArea.startOffset)
+                    .setMinBatteryVoltage(
+                        dashboard.getNumber(DBKEY_MIN_BATTERY_VOLTAGE, DEF_MIN_BATTERY_VOLTAGE)));
+            characterization.start();
+            characterizationStarted = true;
+        }
+    }   //startCharacterization
+
+    /**
+     * This method starts the steer PID tuning run. It runs by itself until it is stopped or the robot leaves the test
+     * area.
+     */
+    private void startSteerTuner()
+    {
+        TrcTestArea testArea = getTestArea(false, false);
+
+        if (!steerTuner.isActive() && isReadyForTestArea(testArea))
+        {
+            steerTuner.start(testArea);
+        }
+    }   //startSteerTuner
+
+    /**
+     * This method checks if the robot can start driving in the test area. If it can, X mode and heading lock are ended.
+     *
+     * @param testArea specifies the test area layout.
+     * @return true if the robot can start, false if the test area is too small or somebody else owns the drive base.
+     */
+    private boolean isReadyForTestArea(TrcTestArea testArea)
+    {
+        boolean ready = false;
+
+        lockedHeading = null;
+        exitXMode();
+        if (testArea.error != null)
+        {
+            driveTracer.traceWarn(instanceName, "Tuning not started: %s.", testArea.error);
+        }
+        else if (!driveBase.validateOwnership(null))
+        {
+            driveTracer.traceWarn(instanceName, "Tuning not started: somebody else is using the drive base.");
+        }
+        else
+        {
+            ready = true;
+        }
+
+        return ready;
+    }   //isReadyForTestArea
+
+    /**
+     * This method stops the drive base and the steer motors, so the wheels can be pointed straight forward by hand for
+     * the steer zero calibration.
+     */
+    private void startSteerZeroAligning()
+    {
+        lockedHeading = null;
+        exitXMode();
+        driveBase.stop();
+        for (TrcMotor motor: steerMotors)
+        {
+            motor.cancel();
+        }
+        steerZeroAligning = true;
+        driveTracer.traceInfo(instanceName, ">>>>> SteerZero: point all wheels straight forward by hand.");
+    }   //startSteerZeroAligning
+
+    /**
+     * This method starts reading the steer encoders for the steer zero calibration. It saves and applies the zeros when
+     * it is done. The wheels must have been released for pointing them forward, otherwise it doesn't start.
+     */
+    private void startSteerZeroSampling()
+    {
+        if (steerZeroAligning)
+        {
+            steerZeroAligning = false;
+            // The sticks do nothing until it is done.
+            steerCalibration.start(STEER_ZERO_SAMPLE_TIME);
+        }
+        else
+        {
+            driveTracer.traceWarn(instanceName, "SteerZero not started: load it and point the wheels forward first.");
+        }
+    }   //startSteerZeroSampling
+
+    /**
+     * This method checks if a tune item other than the tune moves is using the drive base. The sticks must not disturb
+     * it. A tune move owns the drive base, so it doesn't need this.
+     *
+     * @return true if a tune item is using the drive base, false otherwise.
+     */
+    private boolean isTuneItemUsingDriveBase()
+    {
+        return characterization.isActive() || steerZeroAligning ||
+               steerTuner != null && steerTuner.isActive() ||
+               steerCalibration != null && steerCalibration.isActive();
+    }   //isTuneItemUsingDriveBase
+
+    /**
+     * This method stops the robot if it is driving by itself for a tune item. The driver's buttons call it while
+     * tuning, so any of them stops the robot.
+     *
+     * @return true if the robot was driving for a tune item, false otherwise.
+     */
+    public boolean stopTuneDriving()
+    {
+        boolean driving =
+            driveBase != null &&
+            (tuneEvent != null || characterization.isActive() || steerTuner != null && steerTuner.isActive());
+
+        if (driving)
+        {
+            driveTracer.traceInfo(instanceName, ">>>>> The driver stopped tuning.");
+            stopTuning();
+        }
+
+        return driving;
+    }   //stopTuneDriving
+
+    /**
+     * This method stops whatever a tune item is doing. A steer zero calibration that isn't done changes nothing.
+     */
+    private void stopTuning()
+    {
+        if (driveBase != null)
+        {
+            stopTuneMove();
+            characterization.cancel();
+            if (steerTuner != null)
+            {
+                steerTuner.stop();
+            }
+
+            if (steerCalibration != null && steerCalibration.isActive())
+            {
+                steerCalibration.cancel();
+                driveTracer.traceInfo(instanceName, "SteerZero canceled, nothing changed.");
+            }
+            steerZeroAligning = false;
+        }
+    }   //stopTuning
+
+    /**
+     * This method checks if a tune item is one of this subsystem and the drive base has what it needs.
+     *
+     * @param tuneItemName specifies the name of the tune item.
+     * @return true if it is, false otherwise.
+     */
+    private boolean ownsTuneItem(String tuneItemName)
+    {
+        return driveBase != null &&
+               (getTunePidCtrl(tuneItemName) != null || isTuneItem(tuneItemName, TUNE_CHARACTERIZE_SUFFIX) ||
+                steerCalibration != null && steerMotors != null && isTuneItem(tuneItemName, TUNE_STEER_ZERO_SUFFIX) ||
+                steerTuner != null && isTuneItem(tuneItemName, TUNE_STEER_PID_SUFFIX));
+    }   //ownsTuneItem
+
+    /**
+     * This method checks if a tune item is the one with the given suffix.
+     *
+     * @param tuneItemName specifies the name of the tune item.
+     * @param suffix specifies the suffix.
+     * @return true if it is, false otherwise.
+     */
+    private boolean isTuneItem(String tuneItemName, String suffix)
+    {
+        return tuneItemName.equalsIgnoreCase(instanceName + suffix);
+    }   //isTuneItem
+
+    /**
+     * This method returns the PID controller of a tune item.
+     *
+     * @param tuneItemName specifies the name of the tune item.
+     * @return PID controller, null if the tune item isn't one of this subsystem or the drive base doesn't have it.
+     */
+    private TrcPidController getTunePidCtrl(String tuneItemName)
+    {
+        return purePursuitDrive == null? null:
+               isTuneItem(tuneItemName, TUNE_X_SUFFIX)? purePursuitDrive.getXPosPidCtrl():
+               isTuneItem(tuneItemName, TUNE_Y_SUFFIX)? purePursuitDrive.getYPosPidCtrl():
+               isTuneItem(tuneItemName, TUNE_TURN_SUFFIX)? purePursuitDrive.getTurnPidCtrl(): null;
+    }   //getTunePidCtrl
+
+    /**
+     * This method returns how far the robot is from the tune origin, for the tune graph.
+     *
+     * @param tuneItemName specifies the name of the tune item.
+     * @return position along the tuned axis in inches, or angle in degrees.
+     */
+    private double getTunePosition(String tuneItemName)
+    {
+        TrcPose2d pose = driveBase.getFieldPosition().relativeTo(tuneOrigin);
+
+        return isTuneItem(tuneItemName, TUNE_X_SUFFIX)? pose.x:
+               isTuneItem(tuneItemName, TUNE_Y_SUFFIX)? pose.y: pose.angle;
+    }   //getTunePosition
+
+    /**
+     * This method starts driving the robot to tune one of the Pure Pursuit PID controllers. It drives along the tuned
+     * axis only.
+     *
+     * @param tuneItemName specifies the name of the tune item.
+     * @param goal specifies the position to go to from the tune origin, in inches or degrees.
+     */
+    private void startTuneMove(String tuneItemName, double goal)
+    {
+        stopTuneMove();
+        // They would fight with the tune move.
+        lockedHeading = null;
+        exitXMode();
+        if (!driveBase.acquireExclusiveAccess(tuneOwner))
+        {
+            driveTracer.traceWarn(instanceName, "Tune %s: somebody else is using the drive base.", tuneItemName);
+            return;
+        }
+
+        tuneGoal = goal;
+        TrcPose2d targetPose = tuneOrigin.addRelativePose(
+            new TrcPose2d(
+                isTuneItem(tuneItemName, TUNE_X_SUFFIX)? goal: 0.0,
+                isTuneItem(tuneItemName, TUNE_Y_SUFFIX)? goal: 0.0,
+                isTuneItem(tuneItemName, TUNE_TURN_SUFFIX)? goal: 0.0));
+        tuneEvent = new TrcEvent(tuneOwner);
+        tuneEvent.setCallback(this::tuneMoveDone, tuneEvent);
+        purePursuitDrive.start(
+            tuneOwner, tuneEvent, 0.0, false, baseParams.profiledMaxDriveVelocity,
+            baseParams.profiledMaxDriveAcceleration, baseParams.profiledMaxDriveDeceleration, null, targetPose);
+        driveTracer.traceInfo(
+            instanceName, ">>>>> Tune %s: goal=%.1f, targetPose=%s", tuneItemName, tuneGoal, targetPose);
+    }   //startTuneMove
+
+    /**
+     * This method stops a tune move and gives the drive base back to the driver. It does nothing if there is none.
+     */
+    private void stopTuneMove()
+    {
+        if (tuneEvent != null)
+        {
+            tuneEvent = null;
+            purePursuitDrive.cancel(tuneOwner);
+            driveBase.releaseExclusiveAccess(tuneOwner);
+        }
+    }   //stopTuneMove
+
+    /**
+     * This method is called when a tune move is done. It gives the drive base back to the driver.
+     *
+     * @param context specifies the event of the tune move.
+     * @param canceled specifies true if the tune move was canceled, false otherwise.
+     */
+    private void tuneMoveDone(Object context, boolean canceled)
+    {
+        // Not the current move any more if it was stopped or replaced.
+        if (context == tuneEvent)
+        {
+            tuneEvent = null;
+            driveBase.releaseExclusiveAccess(tuneOwner);
+            driveTracer.traceInfo(
+                instanceName, ">>>>> Tune move %s: robotPose=%s", canceled? "canceled": "done",
+                driveBase.getFieldPosition());
+        }
+    }   //tuneMoveDone
 
 }   //class TrcDriveSubsystem

@@ -23,8 +23,12 @@
 package trclib.subsystem;
 
 import java.util.ArrayList;
+import java.util.function.DoubleSupplier;
 
+import trclib.controller.TrcPidController;
+import trclib.dataprocessor.TrcUtil;
 import trclib.driverio.TrcDashboard;
+import trclib.motor.TrcMotor;
 import trclib.robotcore.TrcDataLog;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
@@ -45,7 +49,8 @@ import trclib.timer.TrcTimer;
  * <li>performTuneAction(action, name): the subsystem applies all Dashboard tune parameters to the item
  * (updateParamsFromDashboard), then moves it (tuneSubsystem): to the Dashboard target (GoToTarget) or to the next
  * preset target (NextTargetUp/NextTargetDown, which also writes the new target to the Dashboard). Stop stops the
- * item without applying parameters.</li>
+ * item without applying parameters. If the parameters on the Dashboard are from another item, it only loads the ones of
+ * this item.</li>
  * </ol>
  * <p>
  * Data log: every subsystem logs its state (powers, currents, positions, targets, ...) into data log entries
@@ -69,7 +74,25 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
 {
     private static final String moduleName = TrcSubsystem.class.getSimpleName();
     private static final ArrayList<SubsystemInfo> subsystemList = new ArrayList<>();
+    // Dashboard keys of the tune parameters and of the tune graph.
+    public static final String DBKEY_TUNE_KP                = "Test/SubsystemKp";           //Number
+    public static final String DBKEY_TUNE_KI                = "Test/SubsystemKi";           //Number
+    public static final String DBKEY_TUNE_KD                = "Test/SubsystemKd";           //Number
+    public static final String DBKEY_TUNE_KF                = "Test/SubsystemKf";           //Number
+    public static final String DBKEY_TUNE_IZONE             = "Test/SubsystemIZone";        //Number
+    public static final String DBKEY_TUNE_KS                = "Test/SubsystemKs";           //Number
+    public static final String DBKEY_TUNE_KV                = "Test/SubsystemKv";           //Number
+    public static final String DBKEY_TUNE_KA                = "Test/SubsystemKa";           //Number
+    public static final String DBKEY_TUNE_TOLERANCE         = "Test/SubsystemTolerance";    //Number
+    public static final String DBKEY_TUNE_SOFTWARE_PID      = "Test/SubsystemSoftwarePid";  //Boolean
+    public static final String DBKEY_TUNE_TARGET            = "Test/SubsystemTargetParam";  //Number
+    public static final String DBKEY_TUNE_GRAPH_INPUT       = "Test/SubsystemInput";        //Number
+    public static final String DBKEY_TUNE_GRAPH_TARGET      = "Test/SubsystemTarget";       //Number
+
     private static String tuneItemName = null;
+    // Values of the tune graph, null if the tune item has none.
+    private static DoubleSupplier tuneGraphInput = null;
+    private static DoubleSupplier tuneGraphTarget = null;
     // Data log task (see startDataLogTask).
     public static final double DEF_DATA_LOG_SLOW_INTERVAL = 0.2;    // in seconds
     // Mode elapsed time logged with the subsystem state, the time the trace log lines show.
@@ -272,6 +295,8 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
         stopDataLogTask();
         subsystemList.clear();
         tuneItemName = null;
+        tuneGraphInput = null;
+        tuneGraphTarget = null;
     }   //clearSubsystemList
 
     /**
@@ -565,6 +590,8 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
         if (tuneItemName != null && !tuneItemName.isEmpty())
         {
             TrcSubsystem.tuneItemName = tuneItemName;
+            tuneGraphInput = null;
+            tuneGraphTarget = null;
             for (SubsystemInfo subsystemInfo: subsystemList)
             {
                 subsystemInfo.subsystem.updateParamsToDashboard(tuneItemName);
@@ -573,8 +600,10 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
     }   //loadTuneParams
 
     /**
-     * This method performs a tune action on the tune item and selects it for graphing. Except for Stop, it first
-     * applies all Dashboard tune parameters to the item, so edited parameters always take effect with any move.
+     * This method performs a tune action on the tune item. Except for Stop, it first applies all Dashboard tune
+     * parameters to the item, so edited parameters always take effect with any move. If the parameters on the Dashboard
+     * are the ones of another item (the name was changed without loading), it loads the ones of this item instead and
+     * doesn't move it. Otherwise it would get the gains of the other item.
      *
      * @param action specifies the tune action to perform.
      * @param tuneItemName specifies the name of the tune item.
@@ -583,7 +612,14 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
     {
         if (tuneItemName != null && !tuneItemName.isEmpty())
         {
-            TrcSubsystem.tuneItemName = tuneItemName;
+            if (action != TuneAction.Stop && !tuneItemName.equalsIgnoreCase(TrcSubsystem.tuneItemName))
+            {
+                TrcDbgTrace.globalTraceWarn(
+                    moduleName, "Loaded the tune parameters of " + tuneItemName + ". Check them, then do it again.");
+                loadTuneParams(tuneItemName);
+                return;
+            }
+
             for (SubsystemInfo subsystemInfo: subsystemList)
             {
                 if (action != TuneAction.Stop)
@@ -594,5 +630,112 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
             }
         }
     }   //performTuneAction
+
+    /**
+     * This method updates the graph of the selected tune item on the Dashboard. Call it on every loop while tuning.
+     */
+    public static void updateTuneGraph()
+    {
+        if (tuneGraphInput != null && tuneGraphTarget != null)
+        {
+            TrcDashboard dashboard = TrcDashboard.getInstance();
+            dashboard.putNumber(DBKEY_TUNE_GRAPH_INPUT, tuneGraphInput.getAsDouble());
+            dashboard.putNumber(DBKEY_TUNE_GRAPH_TARGET, tuneGraphTarget.getAsDouble());
+        }
+    }   //updateTuneGraph
+
+    /**
+     * This method shows the parameters of a tune item on the Dashboard. The subsystem calls it in
+     * updateParamsToDashboard.
+     *
+     * @param pidParams specifies the PID, FeedForward and PID control parameters.
+     * @param target specifies the tune target in the unit of the tune item.
+     * @param graphInput specifies the method to get the value to graph, null if there is no graph.
+     * @param graphTarget specifies the method to get the target to graph, null if there is no graph.
+     */
+    protected void putTuneParams(
+        TrcMotor.PidParams pidParams, double target, DoubleSupplier graphInput, DoubleSupplier graphTarget)
+    {
+        TrcPidController.FFCoefficients ffCoeffs = pidParams.ffCoeffs;
+
+        dashboard.putNumber(DBKEY_TUNE_KP, pidParams.pidCoeffs.kP);
+        dashboard.putNumber(DBKEY_TUNE_KI, pidParams.pidCoeffs.kI);
+        dashboard.putNumber(DBKEY_TUNE_KD, pidParams.pidCoeffs.kD);
+        dashboard.putNumber(DBKEY_TUNE_KF, pidParams.pidCoeffs.kF);
+        dashboard.putNumber(DBKEY_TUNE_IZONE, pidParams.pidCoeffs.iZone);
+        dashboard.putNumber(DBKEY_TUNE_KS, ffCoeffs != null? ffCoeffs.kS: 0.0);
+        dashboard.putNumber(DBKEY_TUNE_KV, ffCoeffs != null? ffCoeffs.kV: 0.0);
+        dashboard.putNumber(DBKEY_TUNE_KA, ffCoeffs != null? ffCoeffs.kA: 0.0);
+        dashboard.putNumber(DBKEY_TUNE_TOLERANCE, pidParams.pidTolerance);
+        dashboard.putBoolean(DBKEY_TUNE_SOFTWARE_PID, pidParams.useSoftwarePid);
+        dashboard.putNumber(DBKEY_TUNE_TARGET, target);
+        tuneGraphInput = graphInput;
+        tuneGraphTarget = graphTarget;
+    }   //putTuneParams
+
+    /**
+     * This method returns the tune parameters on the Dashboard. The subsystem calls it in updateParamsFromDashboard.
+     *
+     * @return PID, FeedForward and PID control parameters.
+     */
+    protected TrcMotor.PidParams getTuneParams()
+    {
+        return new TrcMotor.PidParams()
+            .setPidCoefficients(
+                dashboard.getNumber(DBKEY_TUNE_KP, 0.0), dashboard.getNumber(DBKEY_TUNE_KI, 0.0),
+                dashboard.getNumber(DBKEY_TUNE_KD, 0.0), dashboard.getNumber(DBKEY_TUNE_KF, 0.0),
+                dashboard.getNumber(DBKEY_TUNE_IZONE, 0.0))
+            .setFFCoefficients(
+                dashboard.getNumber(DBKEY_TUNE_KS, 0.0), dashboard.getNumber(DBKEY_TUNE_KV, 0.0),
+                dashboard.getNumber(DBKEY_TUNE_KA, 0.0))
+            .setPidControlParams(
+                dashboard.getNumber(DBKEY_TUNE_TOLERANCE, 0.0), dashboard.getBoolean(DBKEY_TUNE_SOFTWARE_PID, false));
+    }   //getTuneParams
+
+    /**
+     * This method returns the tune target on the Dashboard. The subsystem calls it in tuneSubsystem.
+     *
+     * @return tune target in the unit of the tune item.
+     */
+    protected double getTuneTarget()
+    {
+        return dashboard.getNumber(DBKEY_TUNE_TARGET, 0.0);
+    }   //getTuneTarget
+
+    /**
+     * This method moves a motor with position control as the tune action asks for: to the tune target, to its next
+     * preset position (which becomes the tune target) or stops it.
+     *
+     * @param action specifies the tune action to perform.
+     * @param motor specifies the motor to move.
+     * @param minPos specifies the lowest position the motor may go to.
+     * @param maxPos specifies the highest position the motor may go to.
+     * @param powerLimit specifies the power limit.
+     */
+    protected void tunePositionMotor(
+        TuneAction action, TrcMotor motor, double minPos, double maxPos, double powerLimit)
+    {
+        switch (action)
+        {
+            case GoToTarget:
+                motor.setPosition(TrcUtil.clipRange(getTuneTarget(), minPos, maxPos), true, powerLimit);
+                break;
+
+            case NextTargetUp:
+            case NextTargetDown:
+                Double preset =
+                    action == TuneAction.NextTargetUp?
+                        motor.presetPositionUp(null, powerLimit): motor.presetPositionDown(null, powerLimit);
+                if (preset != null)
+                {
+                    dashboard.putNumber(DBKEY_TUNE_TARGET, preset);
+                }
+                break;
+
+            case Stop:
+                motor.cancel();
+                break;
+        }
+    }   //tunePositionMotor
 
 }   //class TrcSubsystem
