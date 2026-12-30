@@ -393,6 +393,7 @@ public abstract class TrcRobot extends OpModeRobot
             // Simulated motors only run while the robot is enabled, and the battery voltage drops with their current.
             TrcSimulator.setPlatformHooks(RobotState::isEnabled, SystemcoreSim::setVInVoltage);
             TrcSimulator.setHardwareSimulated(true);
+            TrcTimer.setSimulatedTime();
         }
         this.globalTracer = TrcDbgTrace.getGlobalTracer();
         DataLogManager.start();

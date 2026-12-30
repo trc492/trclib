@@ -319,9 +319,25 @@ public class TrcPeriodicThread<T>
     //
 
     /**
-     * This method runs the periodic processing task.
+     * This method runs the thread.
      */
     public void run()
+    {
+        TrcTimer.startThread(instanceName);
+        try
+        {
+            runTask();
+        }
+        finally
+        {
+            TrcTimer.endThread();
+        }
+    }   //run
+
+    /**
+     * This method runs the periodic processing task until the thread is interrupted.
+     */
+    private void runTask()
     {
         final Thread thread = Thread.currentThread();
         @SuppressWarnings("unused") long totalThreadNanoTime = 0;
@@ -382,7 +398,7 @@ public class TrcPeriodicThread<T>
                 {
                     try
                     {
-                        Thread.sleep(sleepTime);
+                        TrcTimer.sleepThread(sleepTime);
                     }
                     catch (InterruptedException e)
                     {
@@ -396,7 +412,14 @@ public class TrcPeriodicThread<T>
                 // If the thread does not have a processing interval, we should at least yield to prevent going into
                 // a tight loop possibly doing nothing.
                 //
-                Thread.yield();
+                try
+                {
+                    TrcTimer.yieldThread();
+                }
+                catch (InterruptedException e)
+                {
+                    break;
+                }
             }
         }
 
@@ -411,6 +434,6 @@ public class TrcPeriodicThread<T>
             instanceName,
             "Exiting thread: numThreads=" + numThreads +
             ", AvgLoopTime=" + (totalThreadNanoTime/1000000000.0/loopCount));
-    }   //run
+    }   //runTask
 
 }   //class TrcPeriodicThread

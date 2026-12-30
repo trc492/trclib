@@ -28,9 +28,12 @@ import java.util.Date;
 import java.util.Locale;
 import java.util.function.LongSupplier;
 
+import org.wpilib.simulation.SimHooks;
+
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
 import trclib.robotcore.TrcWatchdogMgr;
+import trclib.simulation.TrcSimAlarm;
 
 /**
  * This class implements a timer that will signal an event or make a notification callback when the time has expired.
@@ -314,6 +317,12 @@ public class TrcTimer
     private static final ArrayList<TrcTimer> timerList = new ArrayList<>();
     private static Thread timerThread = null;
     private static volatile boolean shuttingDown = false;
+    // Simulation only (see setSimulatedTime).
+    private static volatile boolean simulatedTime = false;
+    // The alarm the timer thread waits for, null if it waits in real time. Guarded by timerList.
+    private static TrcSimAlarm timerAlarm = null;
+    // The alarms of the periodic threads of the library, null for other threads.
+    private static final ThreadLocal<TrcSimAlarm> threadAlarm = new ThreadLocal<>();
 
     /**
      * This method sets the platform time source that all of TrcTimer's times are based on: getNanoTime,
@@ -329,6 +338,17 @@ public class TrcTimer
         platformNanoTime = nanoTimeSource != null? nanoTimeSource: System::nanoTime;
         modeStartTime = getCurrentTime();
     }   //setPlatformTimeSource
+
+    /**
+     * This method makes the threads of the library wait in the simulated time of WPILib instead of in real time. So
+     * they follow when the simulated time is paused or stepped (SimHooks), also faster than real time. Call it once in
+     * a simulated robot program, before any thread is started or any timer is set. A real robot always waits in real
+     * time.
+     */
+    public static void setSimulatedTime()
+    {
+        simulatedTime = true;
+    }   //setSimulatedTime
 
     /**
      * This method is called at the start of a competition mode to set the mode start timestamp so that
@@ -457,6 +477,7 @@ public class TrcTimer
     /**
      * This method puts the current thread to sleep for the given time in msec. It handles InterruptException where
      * it recalculates the remaining time and calls sleep again repeatedly until the specified sleep time has past.
+     * In a simulation whose time is paused, the simulated time moves on by the sleep time.
      *
      * @param milliTime specifies sleep time in msec.
      */
@@ -464,11 +485,19 @@ public class TrcTimer
     {
         long wakeupTime = getCurrentTimeMillis() + milliTime;
 
+        if (simulatedTime && threadAlarm.get() == null && SimHooks.isTimingPaused())
+        {
+            // Somebody may be stepping the time and waiting for this thread (e.g. the main robot thread), so nobody
+            // else moves the time on.
+            SimHooks.stepTimingAsync(milliTime/1000.0);
+            return;
+        }
+
         while (milliTime > 0)
         {
             try
             {
-                Thread.sleep(milliTime);
+                sleepThread(milliTime);
                 break;
             }
             catch (InterruptedException e)
@@ -477,6 +506,73 @@ public class TrcTimer
             }
         }
     }   //sleep
+
+    /**
+     * This method puts the current thread to sleep like Thread.sleep, but in simulated time if the thread is a periodic
+     * thread of the library in a simulation (see startThread).
+     *
+     * @param milliTime specifies sleep time in msec.
+     * @throws InterruptedException if the thread was interrupted.
+     */
+    public static void sleepThread(long milliTime) throws InterruptedException
+    {
+        TrcSimAlarm alarm = threadAlarm.get();
+
+        if (alarm != null)
+        {
+            alarm.set(getNanoTime() + milliTime*1000000L, true);
+            alarm.await();
+        }
+        else
+        {
+            Thread.sleep(milliTime);
+        }
+    }   //sleepThread
+
+    /**
+     * This method lets other threads run, for a thread that runs in a tight loop. In simulated time, it sleeps for a
+     * msec, or the time could move on without the thread seeing it.
+     *
+     * @throws InterruptedException if the thread was interrupted.
+     */
+    public static void yieldThread() throws InterruptedException
+    {
+        if (threadAlarm.get() != null)
+        {
+            sleepThread(1);
+        }
+        else
+        {
+            Thread.yield();
+        }
+    }   //yieldThread
+
+    /**
+     * This method is called by a periodic thread of the library when it starts. It must call endThread when it ends.
+     *
+     * @param threadName specifies the name of the thread.
+     */
+    public static void startThread(String threadName)
+    {
+        if (simulatedTime)
+        {
+            threadAlarm.set(new TrcSimAlarm(threadName));
+        }
+    }   //startThread
+
+    /**
+     * This method is called by a periodic thread of the library when it ends, also because of an exception.
+     */
+    public static void endThread()
+    {
+        TrcSimAlarm alarm = threadAlarm.get();
+
+        if (alarm != null)
+        {
+            alarm.close();
+            threadAlarm.remove();
+        }
+    }   //endThread
 
     /**
      * This method adds the timer to the timer list in the order of expiration and wakes up the timer thread so it
@@ -507,9 +603,14 @@ public class TrcTimer
             timerList.add(position, timer);
             // The new timer may expire sooner than the one the timer thread is waiting for: wake it up.
             timerList.notifyAll();
+            setTimerAlarm(false);
 
             if (timerThread == null)
             {
+                if (simulatedTime)
+                {
+                    timerAlarm = new TrcSimAlarm(moduleName);
+                }
                 // Timer thread does not exist, let's create one and start it.
                 timerThread = new Thread(TrcTimer::timerTask, moduleName);
                 timerThread.start();
@@ -532,6 +633,7 @@ public class TrcTimer
             {
                 boolean success = timerList.remove(timer);
                 timerList.notifyAll();
+                setTimerAlarm(false);
                 staticTracer.traceDebug(moduleName, "Removing timer " + timer + " in the list=" + success);
             }
         }
@@ -540,6 +642,27 @@ public class TrcTimer
             staticTracer.traceDebug(moduleName, "Shutdown in progress, not removing timer " + timer + ".");
         }
     }   //removeTimer
+
+    /**
+     * This method sets the alarm of the timer thread to the first timer in the list. It does nothing if the thread
+     * waits in real time. The caller must hold the lock of the timer list.
+     *
+     * @param acknowledge specifies true if the timer thread calls it, false otherwise.
+     */
+    private static void setTimerAlarm(boolean acknowledge)
+    {
+        if (timerAlarm != null)
+        {
+            if (timerList.isEmpty())
+            {
+                timerAlarm.cancel(acknowledge);
+            }
+            else
+            {
+                timerAlarm.set(timerList.get(0).getExpiredTimeInMsec()*1000000L, acknowledge);
+            }
+        }
+    }   //setTimerAlarm
 
     /**
      * This method is called by the TrcTaskMgr to shut down the timer thread when it is exiting.
@@ -552,6 +675,10 @@ public class TrcTimer
             {
                 shuttingDown = true;
                 timerList.notifyAll();
+                if (timerAlarm != null)
+                {
+                    timerAlarm.close();
+                }
             }
         }
     }   //shutdown
@@ -571,6 +698,7 @@ public class TrcTimer
         {
             TrcTimer expiredTimer = null;
             long expiredTimeInMsec = 0;
+            TrcSimAlarm alarm = null;
 
             // Sending heartbeat will also unpause the watchdog if it was paused.
             timerThreadWatchdog.sendHeartBeat();
@@ -584,7 +712,15 @@ public class TrcTimer
                         break;
                     }
 
-                    if (timerList.isEmpty())
+                    if (timerAlarm != null &&
+                        (timerList.isEmpty() ||
+                         timerList.get(0).getExpiredTimeInMsec() > TrcTimer.getCurrentTimeMillis()))
+                    {
+                        // In simulated time, wait for the alarm instead, but without holding the lock.
+                        setTimerAlarm(true);
+                        alarm = timerAlarm;
+                    }
+                    else if (timerList.isEmpty())
                     {
                         staticTracer.traceDebug(moduleName, "Waiting for timer ...");
                         // We need to pause the watchdog before we wait because we can't send heartbeat while waiting.
@@ -612,6 +748,13 @@ public class TrcTimer
                             expiredTimeInMsec = firstTimer.getExpiredTimeInMsec();
                         }
                     }
+                }
+
+                if (alarm != null)
+                {
+                    timerThreadWatchdog.pauseWatch();
+                    alarm.await();
+                    timerThreadWatchdog.resumeWatch();
                 }
             }
             catch (InterruptedException e)
@@ -652,6 +795,7 @@ public class TrcTimer
         synchronized (timerList)
         {
             timerThread = null;
+            timerAlarm = null;
             shuttingDown = false;
         }
     }   //timerTask
