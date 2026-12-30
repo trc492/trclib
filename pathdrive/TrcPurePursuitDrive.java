@@ -1696,54 +1696,86 @@ public class TrcPurePursuitDrive
     }   //getFollowingPointOnSegment
 
     /**
-     * Determines the next target point for Pure Pursuit Drive to follow.
+     * This method determines the next target point for Pure Pursuit Drive to follow. The robot passes the waypoints
+     * strictly in order. A waypoint is passed when it is within the robot's lookahead circle, or when the robot has
+     * driven past the end of its segment (e.g. it missed the waypoint sideways in a fast turn). It never looks for the
+     * robot on a later segment, because segments may overlap (e.g. a path that goes back the way it came).
      *
      * @param robotPose specifies the robot's location.
      * @return next target point for the robot to follow.
      */
     private TrcWaypoint getFollowingPoint(TrcPose2d robotPose)
     {
-//        TrcWaypoint lastWaypoint = path.getLastWaypoint();
-//        if (robotPose.distanceTo(lastWaypoint.pose) < lookaheadRadius)
-//        {
-//            // TODO: This may not be a desirable behavior. It basically said if the end target point is within the
-//            // lookahead circle, it will skip all points on the path and just jump to the end target.
-//            pathIndex = path.getSize() - 1;
-//            return lastWaypoint;
-//        }
-        // Find the next segment that intersects with the lookahead circle of the robot.
-        // If there are tiny segments that are completely within the lookahead circle, we will skip them all.
-        for (int i = Math.max(pathIndex, 1); i < path.getSize(); i++)
+        int lastIndex = path.getSize() - 1;
+        TrcWaypoint passedWaypoint = null;
+        TrcWaypoint segmentStart = path.getWaypoint(pathIndex - 1);
+        TrcWaypoint segmentEnd = path.getWaypoint(pathIndex);
+        // A stalled robot that is off the path can't get back to its segment, so give up on it.
+        boolean leaveSegment =
+            getSegmentPosition(segmentStart, segmentEnd, robotPose) > 1.0 ||
+            stalled && getFollowingPointOnSegment(segmentStart, segmentEnd, robotPose) == null;
+
+        while (pathIndex < lastIndex && (leaveSegment || robotPose.distanceTo(segmentEnd.pose) <= lookaheadRadius))
         {
-            TrcWaypoint segmentStart = path.getWaypoint(i - 1);
-            TrcWaypoint segmentEnd = path.getWaypoint(i);
-            // If there is a valid intersection, return it.
-            TrcWaypoint interpolated = getFollowingPointOnSegment(segmentStart, segmentEnd, robotPose);
-            if (interpolated != null)
+            tracer.traceDebug(
+                instanceName, "Passed waypoint %d:%s, stalled=%s", pathIndex, segmentEnd.pose, stalled);
+            // Points inserted by the motion profile have no index. They are not waypoints of the caller.
+            if (segmentEnd.index != -1)
             {
-                if (pathIndex != i)
-                {
-                    // We are moving to the next waypoint.
-                    if (waypointCallback != null && segmentStart.index != -1)
-                    {
-                        performWaypointCallback(segmentStart.index, segmentStart);
-                    }
-                }
-                tracer.traceDebug(
-                    instanceName, "Segment[%d:%s->%d:%s] Index=%d->%d, Target=%s",
-                    i - 1, segmentStart.pose, i, segmentEnd.pose, pathIndex, i, interpolated);
-                pathIndex = i;
-                return interpolated;
+                passedWaypoint = segmentEnd;
             }
-            else if (stalled)
-            {
-                tracer.traceDebug(instanceName, "Segment " + i + " is stalled, moving to the next segment.");
-                pathIndex = i;
-            }
+            leaveSegment = false;
+            pathIndex++;
+            segmentStart = segmentEnd;
+            segmentEnd = path.getWaypoint(pathIndex);
         }
-        // Found no intersection. The robot must be off-path. Just proceed to the immediate next waypoint.
-        tracer.traceDebug(instanceName, "No intersection found, proceed to the immediate next waypoint " + pathIndex);
-        return path.getWaypoint(pathIndex);
+
+        if (passedWaypoint != null && waypointCallback != null)
+        {
+            performWaypointCallback(passedWaypoint.index, passedWaypoint);
+        }
+
+        TrcWaypoint followingPoint = getFollowingPointOnSegment(segmentStart, segmentEnd, robotPose);
+        if (followingPoint == null)
+        {
+            double segmentLength = segmentStart.distanceTo(segmentEnd);
+            // The lookahead circle doesn't cross the segment. Either the robot is near the end of the path, or it is
+            // off the path. If it is off the path, go back to the segment, a lookahead distance ahead of the nearest
+            // point.
+            double position =
+                segmentLength == 0.0 || robotPose.distanceTo(segmentEnd.pose) <= lookaheadRadius? 1.0:
+                    Math.max(getSegmentPosition(segmentStart, segmentEnd, robotPose), 0.0) +
+                    lookaheadRadius/segmentLength;
+            followingPoint =
+                position >= 1.0? segmentEnd:
+                    interpolate(
+                        segmentStart, segmentEnd, position,
+                        yPosPidCtrl == null || !incrementalTurn? robotPose: null);
+        }
+        tracer.traceDebug(
+            instanceName, "Segment[%d:%s->%d:%s] Target=%s",
+            pathIndex - 1, segmentStart.pose, pathIndex, segmentEnd.pose, followingPoint);
+
+        return followingPoint;
     }   //getFollowingPoint
+
+    /**
+     * This method determines where the robot is along a path segment, sideways distance ignored.
+     *
+     * @param segmentStart specifies the start waypoint of the path segment.
+     * @param segmentEnd specifies the end waypoint of the path segment.
+     * @param robotPose specifies the robot's location.
+     * @return 0.0 at the start of the segment, 1.0 at the end, less than 0.0 before the start, greater than 1.0 past
+     *         the end. A segment without length returns 0.0.
+     */
+    private double getSegmentPosition(TrcWaypoint segmentStart, TrcWaypoint segmentEnd, TrcPose2d robotPose)
+    {
+        double deltaX = segmentEnd.pose.x - segmentStart.pose.x;
+        double deltaY = segmentEnd.pose.y - segmentStart.pose.y;
+        double lengthSquared = deltaX*deltaX + deltaY*deltaY;
+
+        return lengthSquared == 0.0? 0.0:
+            ((robotPose.x - segmentStart.pose.x)*deltaX + (robotPose.y - segmentStart.pose.y)*deltaY)/lengthSquared;
+    }   //getSegmentPosition
 
 }   //class TrcPurePursuitDrive

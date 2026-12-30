@@ -197,7 +197,7 @@ public class TrcWheelOdometry implements TrcDriveBaseOdometry
      * @param wheelBaseLength specifies the distance between the front and back wheels in inches.
      * @return wheel locations in inches from the robot center, X forward and Y left.
      */
-    static Translation2d[] getWheelLocations(double wheelBaseWidth, double wheelBaseLength)
+    public static Translation2d[] getWheelLocations(double wheelBaseWidth, double wheelBaseLength)
     {
         checkDimension("wheelBaseWidth", wheelBaseWidth);
         checkDimension("wheelBaseLength", wheelBaseLength);

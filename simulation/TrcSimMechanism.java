@@ -29,13 +29,13 @@ import trclib.dataprocessor.TrcUtil;
 
 /**
  * This class simulates the physics of a mechanism driven by a simulated motor (TrcSimMotor): a flywheel, a rotary
- * mechanism (e.g. a turret), an elevator or an arm. It has inertia, gravity, friction and hard stops at the ends of its
- * travel.
+ * mechanism (e.g. a turret), an elevator, an arm or a drive wheel. It has inertia, gravity, friction and hard stops at
+ * the ends of its travel.
  * <p>
  * The motor data comes from WPILib's DCMotor. Always specify the data of a single motor: each motor that follows the
  * mechanism's motor adds its power. The gear ratio is the number of motor turns per turn of the mechanism (greater than
- * 1 slows the mechanism down). Positions are in degrees, or inches for an elevator. Mass and inertia are in WPILib's
- * units: kg and kg*m^2.
+ * 1 slows the mechanism down). Positions are in degrees, or inches for an elevator or a drive wheel. Mass and inertia
+ * are in WPILib's units: kg and kg*m^2.
  */
 public class TrcSimMechanism
 {
@@ -177,6 +177,24 @@ public class TrcSimMechanism
     }   //createArm
 
     /**
+     * This method creates a drive wheel of a robot. Its position is how far the wheel has rolled in inches. Every wheel
+     * carries the same part of the robot's mass.
+     *
+     * @param motor specifies the data of one motor.
+     * @param inchesPerRotation specifies how far the wheel rolls in one motor rotation in inches.
+     * @param mass specifies the part of the robot's mass on this wheel in kg.
+     * @return created mechanism.
+     */
+    public static TrcSimMechanism createDriveWheel(DCMotor motor, double inchesPerRotation, double mass)
+    {
+        // Meters of travel per radian of the motor.
+        double metersPerRadian = UnitConversions.inchesToMeters(inchesPerRotation)/(2.0*Math.PI);
+
+        return new TrcSimMechanism(
+            motor, 2.0*Math.PI/inchesPerRotation, mass*metersPerRadian*metersPerRadian, 0.0, false, null, null);
+    }   //createDriveWheel
+
+    /**
      * This method creates the load of a motor that is not connected to a mechanism: it spins freely.
      *
      * @return created mechanism.
@@ -253,8 +271,18 @@ public class TrcSimMechanism
     }   //getVelocity
 
     //
-    // The following methods are for TrcSimMotor. The caller must hold TrcSimulator.simLock.
+    // The following methods are for the other simulation classes. The caller must hold TrcSimulator.simLock.
     //
+
+    /**
+     * This method returns the position without advancing the simulation first.
+     *
+     * @return position in degrees, or inches for an elevator or a drive wheel.
+     */
+    double getCurrentPosition()
+    {
+        return motorAngle/motorAnglePerUnit;
+    }   //getCurrentPosition
 
     /**
      * This method connects a motor to this mechanism.

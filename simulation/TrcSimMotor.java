@@ -75,6 +75,7 @@ public class TrcSimMotor extends TrcMotor
     private double sensorZeroPosition;
     // Configurations.
     private Double batteryNominalVoltage = null;
+    private boolean pidOutputInVolts = true;
     private boolean brakeModeEnabled = false;
     private boolean motorInverted = false;
     private boolean positionSensorInverted = false;
@@ -157,6 +158,22 @@ public class TrcSimMotor extends TrcMotor
         }
     }   //getMechanism
 
+    /**
+     * This method sets the unit of the PID and FeedForward coefficients when voltage compensation is enabled: volts (as
+     * for a TalonFX, the default) or motor power (as for a SPARK MAX). Without voltage compensation, it is always
+     * power.
+     *
+     * @param inVolts specifies true if PID control calculates volts, false if it calculates motor power.
+     */
+    public void setPidOutputInVolts(boolean inVolts)
+    {
+        synchronized (TrcSimulator.simLock)
+        {
+            TrcSimulator.update();
+            pidOutputInVolts = inVolts;
+        }
+    }   //setPidOutputInVolts
+
     //
     // Motor controller simulation. The caller must hold TrcSimulator.simLock.
     //
@@ -200,8 +217,8 @@ public class TrcSimMotor extends TrcMotor
     private double calculateVoltage(double batteryVoltage)
     {
         double fullVoltage = batteryNominalVoltage != null? batteryNominalVoltage: batteryVoltage;
-        // PID control calculates volts with voltage compensation, power without.
-        double outputToVoltage = batteryNominalVoltage != null? 1.0: batteryVoltage;
+        // PID control calculates volts with voltage compensation, power without (see setPidOutputInVolts).
+        double outputToVoltage = batteryNominalVoltage != null && pidOutputInVolts? 1.0: fullVoltage;
         double maxVoltage = batteryVoltage;
         double voltage = 0.0;
 

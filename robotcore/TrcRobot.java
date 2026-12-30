@@ -29,6 +29,8 @@ import org.wpilib.driverstation.RobotState;
 import org.wpilib.framework.OpModeRobot;
 import org.wpilib.math.geometry.Pose2d;
 import org.wpilib.math.geometry.Rotation2d;
+import org.wpilib.networktables.NetworkTableInstance;
+import org.wpilib.networktables.StructPublisher;
 import org.wpilib.opmode.OpMode;
 import org.wpilib.simulation.SystemcoreSim;
 import org.wpilib.system.DataLogManager;
@@ -47,6 +49,7 @@ import trclib.drivebase.TrcSwerveDrive;
 import trclib.driverio.TrcDashboard;
 import trclib.motor.TrcMotor;
 import trclib.pathdrive.TrcPose2d;
+import trclib.simulation.TrcSimSwerveDrive;
 import trclib.simulation.TrcSimulator;
 import trclib.subsystem.TrcSubsystem;
 import trclib.timer.TrcTimer;
@@ -90,6 +93,7 @@ public abstract class TrcRobot extends OpModeRobot
      */
     public static final String DEF_CANBUS_NAME = "can_s0";
     private static final double SLOW_LOOP_INTERVAL = 0.05;  //in sec (20 Hz)
+    private static final String SIM_POSE_TOPIC = "/TrcSimulation/RobotPose";
     private static final String LOG_FOLDER_NAME = "/tracelogs";
 
     public enum RunMode
@@ -347,6 +351,8 @@ public abstract class TrcRobot extends OpModeRobot
     private static long loopCounter = 0;
     private static long slowLoopCounter = 0;
     private double nextSlowLoopTime = 0.0;
+    // Publishes the pose of the simulated robot in meters, null until there is one.
+    private StructPublisher<Pose2d> simPosePublisher = null;
     private double modeElapsedTime = 0.0;
     private boolean slowPeriodicLoop = false;
     private boolean loopBegun = false;
@@ -386,6 +392,7 @@ public abstract class TrcRobot extends OpModeRobot
         {
             // Simulated motors only run while the robot is enabled, and the battery voltage drops with their current.
             TrcSimulator.setPlatformHooks(RobotState::isEnabled, SystemcoreSim::setVInVoltage);
+            TrcSimulator.setHardwareSimulated(true);
         }
         this.globalTracer = TrcDbgTrace.getGlobalTracer();
         DataLogManager.start();
@@ -748,12 +755,24 @@ public abstract class TrcRobot extends OpModeRobot
 
     /**
      * This method is called by WPILib at the end of every loop when the program runs in simulation. It advances the
-     * simulated motors. Override it to simulate more (e.g. sensors), and call super.simulationPeriodic first.
+     * simulated motors and publishes where the simulated robot really is, for a field view (e.g. in AdvantageScope).
+     * Override it to simulate more (e.g. sensors), and call super.simulationPeriodic first.
      */
     @Override
     public void simulationPeriodic()
     {
+        TrcSimSwerveDrive simDriveBase = TrcSimulator.getDriveBase();
+
         TrcSimulator.update();
+        if (simDriveBase != null)
+        {
+            if (simPosePublisher == null)
+            {
+                simPosePublisher = NetworkTableInstance.getDefault()
+                    .getStructTopic(SIM_POSE_TOPIC, Pose2d.struct).publish();
+            }
+            simPosePublisher.set(simDriveBase.getPose().toPose2d());
+        }
     }   //simulationPeriodic
 
     /**

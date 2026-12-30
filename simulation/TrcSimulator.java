@@ -23,6 +23,7 @@
 package trclib.simulation;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.DoubleConsumer;
 
@@ -37,6 +38,11 @@ import trclib.timer.TrcTimer;
  * when nobody reads the motors. It uses the TrcTimer time base, so it follows simulated time (e.g. paused or stepped).
  * <p>
  * Nothing here runs unless the robot code creates a simulated motor.
+ * <p>
+ * <b>Simulated hardware.</b> If isHardwareSimulated is true, the platform library creates simulated motors, encoders
+ * and gyros instead of the real ones, so the same robot code runs in simulation. The robot code only describes what its
+ * motors move: before it creates a motor, it calls addMechanism with the name of the motor. A motor without a mechanism
+ * spins freely. The platform library adds the wheels of the drive base, using the robot info.
  */
 public class TrcSimulator
 {
@@ -53,6 +59,10 @@ public class TrcSimulator
     // Guards all states of the simulation, including the ones of the motors and mechanisms.
     static final Object simLock = new Object();
     private static final ArrayList<TrcSimMotor> motors = new ArrayList<>();
+    // The mechanisms by the name of the motor that moves them.
+    private static final HashMap<String, TrcSimMechanism> mechanisms = new HashMap<>();
+    private static TrcSimSwerveDrive driveBase = null;
+    private static volatile boolean hardwareSimulated = false;
     private static BooleanSupplier robotEnabled = null;
     private static DoubleConsumer batteryVoltageConsumer = null;
     private static double batteryVoltage = BATTERY_VOLTAGE;
@@ -83,13 +93,97 @@ public class TrcSimulator
     }   //setPlatformHooks
 
     /**
-     * This method removes all simulated motors and the platform hooks, and recharges the battery.
+     * This method tells the platform library whether to create simulated or real hardware. The robot class turns it on
+     * when the program runs in simulation. To use the simulation of the vendor libraries instead, turn it off at the
+     * beginning of the season's robot constructor.
+     *
+     * @param simulated specifies true to create simulated hardware, false to create real hardware.
+     */
+    public static void setHardwareSimulated(boolean simulated)
+    {
+        hardwareSimulated = simulated;
+    }   //setHardwareSimulated
+
+    /**
+     * This method checks if the platform library creates simulated hardware.
+     *
+     * @return true if hardware is simulated, false if it is real.
+     */
+    public static boolean isHardwareSimulated()
+    {
+        return hardwareSimulated;
+    }   //isHardwareSimulated
+
+    /**
+     * This method adds the mechanism that a motor moves. Call it before creating the motor. A motor that follows
+     * another one doesn't need a mechanism.
+     *
+     * @param motorName specifies the name of the motor.
+     * @param mechanism specifies the mechanism.
+     */
+    public static void addMechanism(String motorName, TrcSimMechanism mechanism)
+    {
+        synchronized (simLock)
+        {
+            if (mechanisms.put(motorName, mechanism) != null)
+            {
+                throw new IllegalStateException("Motor " + motorName + " already has a mechanism.");
+            }
+        }
+    }   //addMechanism
+
+    /**
+     * This method returns the mechanism that a motor moves.
+     *
+     * @param motorName specifies the name of the motor.
+     * @return mechanism, null if none was added for the motor.
+     */
+    public static TrcSimMechanism getMechanism(String motorName)
+    {
+        synchronized (simLock)
+        {
+            return mechanisms.get(motorName);
+        }
+    }   //getMechanism
+
+    /**
+     * This method sets the simulated drive base, which moves the robot when its wheels turn.
+     *
+     * @param driveBase specifies the simulated drive base.
+     */
+    public static void setDriveBase(TrcSimSwerveDrive driveBase)
+    {
+        synchronized (simLock)
+        {
+            // Catch up first, so the new drive base doesn't move for time before it existed.
+            update();
+            TrcSimulator.driveBase = driveBase;
+        }
+    }   //setDriveBase
+
+    /**
+     * This method returns the simulated drive base, e.g. to find out where the robot really is.
+     *
+     * @return simulated drive base, null if there is none.
+     */
+    public static TrcSimSwerveDrive getDriveBase()
+    {
+        synchronized (simLock)
+        {
+            return driveBase;
+        }
+    }   //getDriveBase
+
+    /**
+     * This method removes all simulated motors, mechanisms and the platform hooks, and recharges the battery.
      */
     public static void shutdown()
     {
         synchronized (simLock)
         {
             motors.clear();
+            mechanisms.clear();
+            driveBase = null;
             robotEnabled = null;
             batteryVoltageConsumer = null;
             batteryVoltage = BATTERY_VOLTAGE;
@@ -159,7 +253,8 @@ public class TrcSimulator
     }   //addMotor
 
     /**
-     * This method runs one step of all motors, then calculates the battery voltage from the current they draw.
+     * This method runs one step of all motors, moves the robot, then calculates the battery voltage from the current
+     * the motors draw.
      *
      * @param enabled specifies true if the robot is enabled, false if disabled.
      */
@@ -170,6 +265,11 @@ public class TrcSimulator
         for (int i = 0; i < motors.size(); i++)
         {
             supplyCurrent += motors.get(i).step(batteryVoltage, enabled);
+        }
+
+        if (driveBase != null)
+        {
+            driveBase.step(STEP_TIME);
         }
 
         double loadedVoltage = Math.max(BATTERY_VOLTAGE - Math.max(supplyCurrent, 0.0)*BATTERY_RESISTANCE, 0.0);
