@@ -218,7 +218,7 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
     }   //stopDriveMotors
 
     /**
-     * This method sets the steering angle of all four wheels.
+     * This method sets the steering angle of all four wheels. They stay there until the robot drives.
      *
      * @param owner    specifies the ID string of the caller for checking ownership, can be null if caller is not
      *                 ownership aware.
@@ -238,6 +238,9 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
             swerveModules[MotorIndex.FrontRight.value].setSteerAngle(angle, optimize);
             swerveModules[MotorIndex.BackLeft.value].setSteerAngle(angle, optimize);
             swerveModules[MotorIndex.BackRight.value].setSteerAngle(angle, optimize);
+            // While the robot isn't driving, holonomicDrive keeps the wheels at the angle they have here.
+            Rotation2d heading = Rotation2d.fromDegrees(angle);
+            kinematics.resetHeadings(heading, heading, heading, heading);
         }
     }   //setSteerAngle
 

@@ -78,15 +78,34 @@ public class TrcAbsoluteEncoder extends TrcWrapValueConverter implements TrcEnco
     }   //getRawPosition
 
     /**
-     * This method returns the encoder position adjusted by scale and offset.
+     * This method returns the encoder position adjusted by scale and offset. If the converter task is enabled, it
+     * includes the turns the encoder made (see setTaskEnabled). Otherwise it is within one turn.
      *
      * @return encoder position adjusted by scale and offset.
      */
     @Override
     public double getScaledPosition()
     {
-        return sign * ((getContinuousValue() - zeroOffset) * scale + offset);
+        return sign * (((isTaskEnabled()? getContinuousValue(): getRawPosition()) - zeroOffset) * scale + offset);
     }   //getScaledPosition
+
+    /**
+     * This method sets the turn count so that the scaled position is the one closest to the given position, e.g. with
+     * the mechanism at a known position (stowed). It corrects a turn count that a glitch or a move while the encoder
+     * had no power made wrong. The converter task must be enabled.
+     *
+     * @param scaledPosition specifies the known scaled position (within half an encoder turn of the true position).
+     * @throws IllegalStateException if the converter task isn't enabled.
+     */
+    public void syncPosition(double scaledPosition)
+    {
+        if (!isTaskEnabled())
+        {
+            throw new IllegalStateException(instanceName + ": syncPosition needs the converter task.");
+        }
+        // Inverse of getScaledPosition.
+        syncContinuousValue((sign*scaledPosition - offset)/scale + zeroOffset);
+    }   //syncPosition
 
     /**
      * This method reads the raw encoder velocity in encoder units per second.

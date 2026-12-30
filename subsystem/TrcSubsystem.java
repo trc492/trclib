@@ -25,7 +25,10 @@ package trclib.subsystem;
 import java.util.ArrayList;
 import java.util.function.DoubleSupplier;
 
+import trclib.command.CmdMechanismCharacterization;
+import trclib.controller.TrcMotorModel;
 import trclib.controller.TrcPidController;
+import trclib.controller.TrcTrapezoidProfile;
 import trclib.dataprocessor.TrcUtil;
 import trclib.driverio.TrcDashboard;
 import trclib.motor.TrcMotor;
@@ -52,6 +55,10 @@ import trclib.timer.TrcTimer;
  * item without applying parameters. If the parameters on the Dashboard are from another item, it only loads the ones of
  * this item.</li>
  * </ol>
+ * Characterization: a subsystem can also let the robot measure the gains of a mechanism, with addCharacterization. It
+ * adds a tune item with the name of the item it finds the gains for plus ".Characterize". GoToTarget starts it, and THE
+ * MECHANISM MOVES BY ITSELF. Any button of a gamepad should stop it (stopCharacterization). When it is done, the item
+ * it found the gains for is on the Dashboard with the new gains, so the next GoToTarget tries them.
  * <p>
  * Data log: every subsystem logs its state (powers, currents, positions, targets, ...) into data log entries
  * (TrcDataLog) in updateDataLog. The data log task (startDataLogTask) calls updateDataLog of every subsystem on the IO
@@ -75,6 +82,7 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
     private static final String moduleName = TrcSubsystem.class.getSimpleName();
     private static final ArrayList<SubsystemInfo> subsystemList = new ArrayList<>();
     // Dashboard keys of the tune parameters and of the tune graph.
+    public static final String DBKEY_TUNE_ITEM_NAME         = "Test/SubsystemName";         //String
     public static final String DBKEY_TUNE_KP                = "Test/SubsystemKp";           //Number
     public static final String DBKEY_TUNE_KI                = "Test/SubsystemKi";           //Number
     public static final String DBKEY_TUNE_KD                = "Test/SubsystemKd";           //Number
@@ -86,9 +94,24 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
     public static final String DBKEY_TUNE_TOLERANCE         = "Test/SubsystemTolerance";    //Number
     public static final String DBKEY_TUNE_SOFTWARE_PID      = "Test/SubsystemSoftwarePid";  //Boolean
     public static final String DBKEY_TUNE_TARGET            = "Test/SubsystemTargetParam";  //Number
+    // For software PID control only. VoltageGain: the gains are in volts. StaticFrictionRamp: 0 for the default.
+    public static final String DBKEY_TUNE_VOLTAGE_GAIN      = "Test/SubsystemVoltageGain";  //Boolean
+    public static final String DBKEY_TUNE_KS_RAMP           = "Test/SubsystemStaticFrictionRamp";   //Number
+    // Gravity compensation kG, for a subsystem that applies it.
+    public static final String DBKEY_TUNE_GRAVITY           = "Test/SubsystemGravity";      //Number
+    // Motion profile limits of software PID control, all 0 for no profile. Neg is the negative direction.
+    public static final String DBKEY_TUNE_MAX_VEL           = "Test/SubsystemMaxVel";       //Number
+    public static final String DBKEY_TUNE_MAX_ACCEL         = "Test/SubsystemMaxAccel";     //Number
+    public static final String DBKEY_TUNE_MAX_DECEL         = "Test/SubsystemMaxDecel";     //Number
+    public static final String DBKEY_TUNE_NEG_MAX_VEL       = "Test/SubsystemNegMaxVel";    //Number
+    public static final String DBKEY_TUNE_NEG_MAX_ACCEL     = "Test/SubsystemNegMaxAccel";  //Number
+    public static final String DBKEY_TUNE_NEG_MAX_DECEL     = "Test/SubsystemNegMaxDecel";  //Number
     public static final String DBKEY_TUNE_GRAPH_INPUT       = "Test/SubsystemInput";        //Number
     public static final String DBKEY_TUNE_GRAPH_TARGET      = "Test/SubsystemTarget";       //Number
 
+    private static final String CHARACTERIZE_SUFFIX         = ".Characterize";
+
+    private static final ArrayList<TrcCharacterizationItem> characterizationItems = new ArrayList<>();
     private static String tuneItemName = null;
     // Values of the tune graph, null if the tune item has none.
     private static DoubleSupplier tuneGraphInput = null;
@@ -293,6 +316,8 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
     {
         // The data log task calls the subsystems in the list, so it stops with them.
         stopDataLogTask();
+        stopCharacterization();
+        characterizationItems.clear();
         subsystemList.clear();
         tuneItemName = null;
         tuneGraphInput = null;
@@ -383,14 +408,20 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
 
     /**
      * This method performs an analog action of this subsystem. It is for callers that don't know the type of the
-     * action.
+     * action. While a mechanism of this subsystem is being characterized, it is ignored: a stick must not fight with
+     * the measurement.
      *
      * @param action specifies the analog action to perform.
      * @param inputs specifies the values of the analog controls in the order described by the action.
      */
     public final void performAnalogAction(Enum<?> action, double... inputs)
     {
-        subsystemControl(analogActionClass.cast(action), inputs);
+        TrcCharacterizationItem activeItem = getActiveCharacterization();
+
+        if (activeItem == null || activeItem.subsystem != this)
+        {
+            subsystemControl(analogActionClass.cast(action), inputs);
+        }
     }   //performAnalogAction
 
     /**
@@ -592,6 +623,13 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
             TrcSubsystem.tuneItemName = tuneItemName;
             tuneGraphInput = null;
             tuneGraphTarget = null;
+
+            TrcCharacterizationItem characterizationItem = getCharacterizationItem(tuneItemName);
+            if (characterizationItem != null)
+            {
+                characterizationItem.load();
+            }
+
             for (SubsystemInfo subsystemInfo: subsystemList)
             {
                 subsystemInfo.subsystem.updateParamsToDashboard(tuneItemName);
@@ -620,6 +658,20 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
                 return;
             }
 
+            TrcCharacterizationItem characterizationItem = getCharacterizationItem(tuneItemName);
+            if (characterizationItem != null)
+            {
+                if (action == TuneAction.GoToTarget)
+                {
+                    characterizationItem.start();
+                }
+                else if (action == TuneAction.Stop)
+                {
+                    characterizationItem.stop();
+                }
+                return;
+            }
+
             for (SubsystemInfo subsystemInfo: subsystemList)
             {
                 if (action != TuneAction.Stop)
@@ -630,6 +682,91 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
             }
         }
     }   //performTuneAction
+
+    /**
+     * This method adds a tune item that measures the gains of a mechanism (see the class description). The subsystem
+     * calls it once for each mechanism, in its constructor.
+     *
+     * @param tuneItemName specifies the name of the tune item of the motor, it gets the measured gains.
+     * @param motor specifies the motor of the mechanism (the one its followers follow, if any).
+     * @param params specifies the characterization parameters: what the mechanism is and how far it may travel.
+     */
+    protected void addCharacterization(
+        String tuneItemName, TrcMotor motor, CmdMechanismCharacterization.Params params)
+    {
+        characterizationItems.add(
+            new TrcCharacterizationItem(this, tuneItemName + CHARACTERIZE_SUFFIX, tuneItemName, motor, params));
+    }   //addCharacterization
+
+    /**
+     * This method returns the characterization with the given tune item name.
+     *
+     * @param tuneItemName specifies the name of the tune item.
+     * @return characterization item, null if the tune item isn't a characterization.
+     */
+    private static TrcCharacterizationItem getCharacterizationItem(String tuneItemName)
+    {
+        for (TrcCharacterizationItem item: characterizationItems)
+        {
+            if (item.tuneItemName.equalsIgnoreCase(tuneItemName))
+            {
+                return item;
+            }
+        }
+
+        return null;
+    }   //getCharacterizationItem
+
+    /**
+     * This method returns the characterization that is running.
+     *
+     * @return characterization item, null if none is running.
+     */
+    private static TrcCharacterizationItem getActiveCharacterization()
+    {
+        // No iterator: the gamepad controls call this on every loop.
+        for (int i = 0; i < characterizationItems.size(); i++)
+        {
+            if (characterizationItems.get(i).isActive())
+            {
+                return characterizationItems.get(i);
+            }
+        }
+
+        return null;
+    }   //getActiveCharacterization
+
+    /**
+     * This method stops the mechanism that is being characterized. The gamepad buttons call it while tuning, so any of
+     * them stops the mechanism.
+     *
+     * @return true if a characterization was running, false otherwise.
+     */
+    public static boolean stopCharacterization()
+    {
+        TrcCharacterizationItem activeItem = getActiveCharacterization();
+
+        if (activeItem != null)
+        {
+            activeItem.stop();
+        }
+
+        return activeItem != null;
+    }   //stopCharacterization
+
+    /**
+     * This method shows on the Dashboard what to do, the progress or the result if the selected tune item is a
+     * characterization of a mechanism. Call it on every slow loop while tuning.
+     *
+     * @param lineNum specifies the first Dashboard line to use.
+     * @return next available Dashboard line.
+     */
+    public static int displayCharacterizationStatus(int lineNum)
+    {
+        TrcCharacterizationItem item = getCharacterizationItem(tuneItemName);
+
+        return item != null? item.displayStatus(lineNum): lineNum;
+    }   //displayCharacterizationStatus
 
     /**
      * This method updates the graph of the selected tune item on the Dashboard. Call it on every loop while tuning.
@@ -645,8 +782,129 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
     }   //updateTuneGraph
 
     /**
+     * This method puts the tune parameters on the Dashboard so they can be edited. Values that are already there stay.
+     */
+    public static void publishTuneParams()
+    {
+        String[] numberKeys =
+        {
+            DBKEY_TUNE_KP, DBKEY_TUNE_KI, DBKEY_TUNE_KD, DBKEY_TUNE_KF, DBKEY_TUNE_IZONE, DBKEY_TUNE_KS, DBKEY_TUNE_KV,
+            DBKEY_TUNE_KA, DBKEY_TUNE_TOLERANCE, DBKEY_TUNE_TARGET, DBKEY_TUNE_KS_RAMP, DBKEY_TUNE_GRAVITY,
+            DBKEY_TUNE_MAX_VEL, DBKEY_TUNE_MAX_ACCEL, DBKEY_TUNE_MAX_DECEL, DBKEY_TUNE_NEG_MAX_VEL,
+            DBKEY_TUNE_NEG_MAX_ACCEL, DBKEY_TUNE_NEG_MAX_DECEL
+        };
+        TrcDashboard dashboard = TrcDashboard.getInstance();
+
+        for (String key: numberKeys)
+        {
+            dashboard.putNumber(key, dashboard.getNumber(key, 0.0));
+        }
+        dashboard.putBoolean(DBKEY_TUNE_SOFTWARE_PID, dashboard.getBoolean(DBKEY_TUNE_SOFTWARE_PID, false));
+        dashboard.putBoolean(DBKEY_TUNE_VOLTAGE_GAIN, dashboard.getBoolean(DBKEY_TUNE_VOLTAGE_GAIN, false));
+    }   //publishTuneParams
+
+    /**
+     * This method shows the gains of a tune item on the Dashboard.
+     *
+     * @param pidCoeffs specifies the PID coefficients.
+     * @param ffCoeffs specifies the FeedForward coefficients, null if there is none.
+     * @param voltageGainEnabled specifies true if the gains are in volts (software PID control only).
+     */
+    static void putTuneGains(
+        TrcPidController.PidCoefficients pidCoeffs, TrcPidController.FFCoefficients ffCoeffs,
+        boolean voltageGainEnabled)
+    {
+        TrcDashboard dashboard = TrcDashboard.getInstance();
+
+        dashboard.putNumber(DBKEY_TUNE_KP, pidCoeffs.kP);
+        dashboard.putNumber(DBKEY_TUNE_KI, pidCoeffs.kI);
+        dashboard.putNumber(DBKEY_TUNE_KD, pidCoeffs.kD);
+        dashboard.putNumber(DBKEY_TUNE_KF, pidCoeffs.kF);
+        dashboard.putNumber(DBKEY_TUNE_IZONE, pidCoeffs.iZone);
+        dashboard.putNumber(DBKEY_TUNE_KS, ffCoeffs != null? ffCoeffs.kS: 0.0);
+        dashboard.putNumber(DBKEY_TUNE_KV, ffCoeffs != null? ffCoeffs.kV: 0.0);
+        dashboard.putNumber(DBKEY_TUNE_KA, ffCoeffs != null? ffCoeffs.kA: 0.0);
+        dashboard.putBoolean(DBKEY_TUNE_VOLTAGE_GAIN, voltageGainEnabled);
+    }   //putTuneGains
+
+    /**
+     * This method shows the motion profile of a tune item on the Dashboard. A subsystem whose motor has one calls it in
+     * updateParamsToDashboard after putTuneParams, which clears it.
+     *
+     * @param limits specifies the motion profile limits, null for no profile.
+     */
+    protected static void putTuneProfile(TrcMotorModel.ProfileLimits limits)
+    {
+        TrcDashboard dashboard = TrcDashboard.getInstance();
+
+        dashboard.putNumber(DBKEY_TUNE_MAX_VEL, limits != null? limits.maxVelocity: 0.0);
+        dashboard.putNumber(DBKEY_TUNE_MAX_ACCEL, limits != null? limits.maxAcceleration: 0.0);
+        dashboard.putNumber(DBKEY_TUNE_MAX_DECEL, limits != null? limits.maxDeceleration: 0.0);
+        dashboard.putNumber(DBKEY_TUNE_NEG_MAX_VEL, limits != null? limits.negMaxVelocity: 0.0);
+        dashboard.putNumber(DBKEY_TUNE_NEG_MAX_ACCEL, limits != null? limits.negMaxAcceleration: 0.0);
+        dashboard.putNumber(DBKEY_TUNE_NEG_MAX_DECEL, limits != null? limits.negMaxDeceleration: 0.0);
+    }   //putTuneProfile
+
+    /**
+     * This method applies the motion profile on the Dashboard to a motor with position control: none if MaxVel is 0. It
+     * only works with software PID control. The subsystem calls it in updateParamsFromDashboard after it set the PID
+     * parameters of the motor.
+     *
+     * @param motor specifies the motor.
+     */
+    protected void applyTuneProfile(TrcMotor motor)
+    {
+        double maxVelocity = dashboard.getNumber(DBKEY_TUNE_MAX_VEL, 0.0);
+        TrcTrapezoidProfile profile = null;
+
+        if (maxVelocity > 0.0 && !motor.getPositionPidParameters().useSoftwarePid)
+        {
+            TrcDbgTrace.globalTraceWarn(
+                moduleName, motor + ": the motion profile is ignored, it needs software PID control.");
+        }
+        else if (maxVelocity > 0.0)
+        {
+            try
+            {
+                profile = new TrcTrapezoidProfile(
+                    maxVelocity, dashboard.getNumber(DBKEY_TUNE_MAX_ACCEL, 0.0),
+                    dashboard.getNumber(DBKEY_TUNE_MAX_DECEL, 0.0))
+                    .setNegativeDirectionLimits(
+                        dashboard.getNumber(DBKEY_TUNE_NEG_MAX_VEL, 0.0),
+                        dashboard.getNumber(DBKEY_TUNE_NEG_MAX_ACCEL, 0.0),
+                        dashboard.getNumber(DBKEY_TUNE_NEG_MAX_DECEL, 0.0));
+            }
+            catch (IllegalArgumentException e)
+            {
+                TrcDbgTrace.globalTraceWarn(moduleName, motor + ": no motion profile, " + e.getMessage());
+            }
+        }
+
+        if (profile != null)
+        {
+            motor.enableMotionProfile(profile);
+        }
+        else
+        {
+            motor.disableMotionProfile();
+        }
+    }   //applyTuneProfile
+
+    /**
+     * This method returns the gravity compensation on the Dashboard. A subsystem that applies one calls it in
+     * updateParamsFromDashboard, and shows the current one in updateParamsToDashboard after putTuneParams, which
+     * clears it.
+     *
+     * @return gravity compensation kG, in volts or motor power like the gains.
+     */
+    protected double getTuneGravity()
+    {
+        return dashboard.getNumber(DBKEY_TUNE_GRAVITY, 0.0);
+    }   //getTuneGravity
+
+    /**
      * This method shows the parameters of a tune item on the Dashboard. The subsystem calls it in
-     * updateParamsToDashboard.
+     * updateParamsToDashboard. It clears the gravity compensation and the motion profile.
      *
      * @param pidParams specifies the PID, FeedForward and PID control parameters.
      * @param target specifies the tune target in the unit of the tune item.
@@ -656,19 +914,14 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
     protected void putTuneParams(
         TrcMotor.PidParams pidParams, double target, DoubleSupplier graphInput, DoubleSupplier graphTarget)
     {
-        TrcPidController.FFCoefficients ffCoeffs = pidParams.ffCoeffs;
-
-        dashboard.putNumber(DBKEY_TUNE_KP, pidParams.pidCoeffs.kP);
-        dashboard.putNumber(DBKEY_TUNE_KI, pidParams.pidCoeffs.kI);
-        dashboard.putNumber(DBKEY_TUNE_KD, pidParams.pidCoeffs.kD);
-        dashboard.putNumber(DBKEY_TUNE_KF, pidParams.pidCoeffs.kF);
-        dashboard.putNumber(DBKEY_TUNE_IZONE, pidParams.pidCoeffs.iZone);
-        dashboard.putNumber(DBKEY_TUNE_KS, ffCoeffs != null? ffCoeffs.kS: 0.0);
-        dashboard.putNumber(DBKEY_TUNE_KV, ffCoeffs != null? ffCoeffs.kV: 0.0);
-        dashboard.putNumber(DBKEY_TUNE_KA, ffCoeffs != null? ffCoeffs.kA: 0.0);
+        putTuneGains(pidParams.pidCoeffs, pidParams.ffCoeffs, pidParams.voltageGainEnabled);
         dashboard.putNumber(DBKEY_TUNE_TOLERANCE, pidParams.pidTolerance);
         dashboard.putBoolean(DBKEY_TUNE_SOFTWARE_PID, pidParams.useSoftwarePid);
         dashboard.putNumber(DBKEY_TUNE_TARGET, target);
+        dashboard.putNumber(
+            DBKEY_TUNE_KS_RAMP, pidParams.staticFrictionRamp != null? pidParams.staticFrictionRamp: 0.0);
+        dashboard.putNumber(DBKEY_TUNE_GRAVITY, 0.0);
+        putTuneProfile(null);
         tuneGraphInput = graphInput;
         tuneGraphTarget = graphTarget;
     }   //putTuneParams
@@ -680,7 +933,8 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
      */
     protected TrcMotor.PidParams getTuneParams()
     {
-        return new TrcMotor.PidParams()
+        double staticFrictionRamp = dashboard.getNumber(DBKEY_TUNE_KS_RAMP, 0.0);
+        TrcMotor.PidParams pidParams = new TrcMotor.PidParams()
             .setPidCoefficients(
                 dashboard.getNumber(DBKEY_TUNE_KP, 0.0), dashboard.getNumber(DBKEY_TUNE_KI, 0.0),
                 dashboard.getNumber(DBKEY_TUNE_KD, 0.0), dashboard.getNumber(DBKEY_TUNE_KF, 0.0),
@@ -688,8 +942,16 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
             .setFFCoefficients(
                 dashboard.getNumber(DBKEY_TUNE_KS, 0.0), dashboard.getNumber(DBKEY_TUNE_KV, 0.0),
                 dashboard.getNumber(DBKEY_TUNE_KA, 0.0))
+            .setVoltageGainEnabled(dashboard.getBoolean(DBKEY_TUNE_VOLTAGE_GAIN, false))
             .setPidControlParams(
                 dashboard.getNumber(DBKEY_TUNE_TOLERANCE, 0.0), dashboard.getBoolean(DBKEY_TUNE_SOFTWARE_PID, false));
+
+        if (staticFrictionRamp > 0.0)
+        {
+            pidParams.setStaticFrictionRamp(staticFrictionRamp);
+        }
+
+        return pidParams;
     }   //getTuneParams
 
     /**

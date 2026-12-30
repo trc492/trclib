@@ -42,6 +42,7 @@ import trclib.pathdrive.TrcPurePursuitDrive;
 import trclib.robotcore.TrcDataLog;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
+import trclib.robotcore.TrcField;
 import trclib.sensor.TrcEncoder;
 import trclib.sensor.TrcGyro;
 
@@ -92,7 +93,13 @@ public abstract class TrcDriveSubsystem
         LockHeadingForward,
         LockHeadingBackward,
         LockHeadingLeft,
-        LockHeadingRight
+        LockHeadingRight,
+        // Turn GyroAssist on or off. It keeps the robot from turning by itself in robot oriented driving.
+        ToggleGyroAssist,
+        // Swerve drive only: point all wheels straight forward.
+        ResetSwerveSteering,
+        // Set the robot pose to the field corner the robot is pushed square into (see enableCornerRelocalization).
+        RelocalizeToCorner
     }   //enum ButtonAction
 
     /**
@@ -149,6 +156,10 @@ public abstract class TrcDriveSubsystem
     private static final double DEF_TUNE_DRIVE_TARGET       = 24.0;     //in inches
     private static final double DEF_TUNE_TURN_TARGET        = 90.0;     //in degrees
 
+    // Corner relocalization: it refuses if the odometry is closer to a center line of the field than the margin, or if
+    // the robot isn't square to the walls within the tolerance.
+    private static final double CORNER_CENTER_MARGIN        = 24.0;     //in inches
+    private static final double CORNER_HEADING_TOLERANCE    = 30.0;     //in degrees
     private static final double STEER_ZERO_SAMPLE_TIME      = 1.0;      //in seconds
     public static final double DEF_MIN_BATTERY_VOLTAGE      = 12.0;     //in volts
 
@@ -171,6 +182,9 @@ public abstract class TrcDriveSubsystem
     private double driveScale = DEF_DRIVE_NORMAL_SCALE;
     private double turnScale = DEF_TURN_NORMAL_SCALE;
     private boolean xModeEnabled = false;
+    // Null if corner relocalization isn't enabled.
+    private TrcPose2d fieldCenter = null;
+    private boolean useOpponentCorners = false;
     // Field heading the robot is turning to, null if none.
     private Double lockedHeading = null;
     // Tuning. A tune move owns the drive base, so the sticks can't disturb it.
@@ -328,6 +342,99 @@ public abstract class TrcDriveSubsystem
     protected void onDriveOrientationSet(DriveOrientation orientation)
     {
     }   //onDriveOrientationSet
+
+    /**
+     * This method enables the RelocalizeToCorner action. Only use it if the field has nothing in the corners that keeps
+     * the robot from touching both walls. The field size is the one of TrcField, and the robot size the one of the
+     * drive base parameters, which must include the bumpers.
+     *
+     * @param fieldCenter specifies the position of the center of the field in the field frame the robot code uses.
+     * @param useOpponentCorners specifies true to also use the corners at the wall of the opponent, false for the ones
+     *        at our own wall only.
+     */
+    protected void enableCornerRelocalization(TrcPose2d fieldCenter, boolean useOpponentCorners)
+    {
+        this.fieldCenter = fieldCenter;
+        this.useOpponentCorners = useOpponentCorners;
+    }   //enableCornerRelocalization
+
+    /**
+     * This method is called when RelocalizeToCorner was refused, so the robot pose is unchanged. Override it to tell
+     * the driver (e.g. by rumbling the gamepad).
+     */
+    protected void onRelocalizeToCornerRefused()
+    {
+    }   //onRelocalizeToCornerRefused
+
+    /**
+     * This method sets the robot pose to the field corner the robot is pushed square into. The corner is the one the
+     * odometry pose is closest to, and the heading is the odometry heading rounded to a multiple of 90 degrees, so the
+     * robot may face any direction. It refuses if it isn't enabled or if the odometry can't tell the corner.
+     *
+     * @return true if the robot pose was set, false if refused.
+     */
+    private boolean relocalizeToCorner()
+    {
+        if (fieldCenter == null)
+        {
+            driveTracer.traceWarn(instanceName, "Corner relocalization isn't enabled.");
+            return false;
+        }
+
+        TrcPose2d robotPose = driveBase.getFieldPosition();
+        double x = robotPose.x - fieldCenter.x;
+        double y = robotPose.y - fieldCenter.y;
+        double heading = Math.round(robotPose.angle/90.0)*90.0;
+        // Our wall is behind the driver, the alliance walls are at the ends of the X axis.
+        double ownWallSign = -Math.signum(Math.cos(Math.toRadians(getDriverForwardHeading())));
+        boolean refused =
+            Math.abs(x) < CORNER_CENTER_MARGIN || Math.abs(y) < CORNER_CENTER_MARGIN ||
+            !useOpponentCorners && Math.signum(x) != ownWallSign ||
+            Math.abs(robotPose.angle - heading) > CORNER_HEADING_TOLERANCE;
+
+        if (refused)
+        {
+            driveTracer.traceWarn(
+                instanceName, "Corner relocalization refused, odometry can't tell the corner: " + robotPose);
+        }
+        else
+        {
+            // Facing 0 or 180 degrees, the length of the robot is along X. Facing +-90, its width is.
+            boolean sideways = Math.round(heading/90.0)%2 != 0;
+            double robotSizeX = sideways? baseParams.robotWidth: baseParams.robotLength;
+            double robotSizeY = sideways? baseParams.robotLength: baseParams.robotWidth;
+            TrcPose2d cornerPose = new TrcPose2d(
+                fieldCenter.x + Math.signum(x)*(TrcField.getFieldLength() - robotSizeX)/2.0,
+                fieldCenter.y + Math.signum(y)*(TrcField.getFieldWidth() - robotSizeY)/2.0,
+                heading);
+
+            driveBase.setFieldPosition(cornerPose);
+            driveTracer.traceInfo(
+                instanceName, ">>>>> Corner relocalization: robotPose=" + robotPose + ", cornerPose=" + cornerPose);
+        }
+
+        return !refused;
+    }   //relocalizeToCorner
+
+    /**
+     * This method turns GyroAssist on or off.
+     */
+    private void toggleGyroAssist()
+    {
+        // Without Pure Pursuit drive, the PID drive has the turn controller.
+        TrcPidController pidCtrl =
+            turnPidCtrl != null? turnPidCtrl: pidDrive != null? pidDrive.getTurnPidCtrl(): null;
+
+        if (pidCtrl != null)
+        {
+            driveBase.setGyroAssistEnabled(driveBase.isGyroAssistEnabled()? null: pidCtrl);
+            driveTracer.traceInfo(instanceName, ">>>>> GyroAssist=" + driveBase.isGyroAssistEnabled());
+        }
+        else
+        {
+            driveTracer.traceWarn(instanceName, "GyroAssist needs a turn PID controller.");
+        }
+    }   //toggleGyroAssist
 
     /**
      * This method sets the drive orientation. A drive base that isn't holonomic is always robot oriented. In field
@@ -553,6 +660,30 @@ public abstract class TrcDriveSubsystem
 
             case LockHeadingRight:
                 lockHeading(-90.0);
+                break;
+
+            case ToggleGyroAssist:
+                toggleGyroAssist();
+                break;
+
+            case ResetSwerveSteering:
+                if (swerveDrive != null)
+                {
+                    exitXMode();
+                    swerveDrive.setSteerAngle(0.0, false);
+                    driveTracer.traceInfo(instanceName, ">>>>> Pointed the wheels forward.");
+                }
+                else
+                {
+                    driveTracer.traceWarn(instanceName, "Only a swerve drive has steering.");
+                }
+                break;
+
+            case RelocalizeToCorner:
+                if (!relocalizeToCorner())
+                {
+                    onRelocalizeToCornerRefused();
+                }
                 break;
         }
     }   //subsystemAction

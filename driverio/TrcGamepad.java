@@ -379,7 +379,7 @@ public class TrcGamepad
      *
      * @param type specifies which rumble motor to set.
      * @param strength specifies the rumble strength (normalized value 0 to 1).
-     * @param duration specifies the rumble duration in seconds.
+     * @param duration specifies the rumble duration in seconds, 0.0 to rumble until it is set again.
      */
     public void setRumble(RumbleType type, double strength, double duration)
     {

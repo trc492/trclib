@@ -2998,7 +2998,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             {
                 try
                 {
-                    setMotorVelocityFFCoefficients(pidParams.ffCoeffs);
+                    setMotorVelocityFFCoefficients(getMotorFFCoefficients(pidParams));
                 }
                 catch (UnsupportedOperationException e)
                 {
@@ -3007,6 +3007,78 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             }
         }
     }   //setVelocityPidParameters
+
+    /**
+     * This method returns the FeedForward coefficients for the motor controller's own PID control. A motor controller
+     * has one velocity coefficient for both kF and kV, so kF is used if kV isn't set.
+     *
+     * @param pidParams specifies the PID parameters, with FeedForward coefficients.
+     * @return FeedForward coefficients.
+     */
+    private static TrcPidController.FFCoefficients getMotorFFCoefficients(PidParams pidParams)
+    {
+        TrcPidController.FFCoefficients ffCoeffs = pidParams.ffCoeffs;
+
+        return ffCoeffs.kV == 0.0 && pidParams.pidCoeffs.kF != 0.0?
+            new TrcPidController.FFCoefficients(ffCoeffs.kS, pidParams.pidCoeffs.kF, ffCoeffs.kA): ffCoeffs;
+    }   //getMotorFFCoefficients
+
+    /**
+     * This method returns how many volts the motor controller applies when the output of its own PID controller is 1.
+     * It depends on the motor controller: some have PID gains in volts, others in motor power. A motor controller class
+     * overrides it if its PID gains work with the motor position in rotations and time in seconds.
+     *
+     * @return volts per unit of PID output, null if gains can't be converted for this motor controller.
+     */
+    protected Double getMotorPidOutputVolts()
+    {
+        return null;
+    }   //getMotorPidOutputVolts
+
+    /**
+     * This method returns how many volts the motor controller applies when the output of its own FeedForward is 1. The
+     * default is the same as for its PID controller.
+     *
+     * @return volts per unit of FeedForward output, null if gains can't be converted for this motor controller.
+     */
+    protected Double getMotorFFOutputVolts()
+    {
+        return getMotorPidOutputVolts();
+    }   //getMotorFFOutputVolts
+
+    /**
+     * This method converts gains from volts and the motor's scaled units (e.g. the ones measured by
+     * CmdMechanismCharacterization) to the units of the motor controller's own PID control. Software PID control
+     * doesn't need this: it works in scaled units, and in volts with setVoltageGainEnabled.
+     *
+     * @param pidCoeffs specifies the PID coefficients in volts and scaled units.
+     * @param ffCoeffs specifies the FeedForward coefficients in volts and scaled units.
+     * @return PID parameters with the converted coefficients and software PID control off, null if this motor can't
+     *         convert them (e.g. its position comes from an external encoder the motor controller doesn't know).
+     */
+    public PidParams convertToMotorGains(
+        TrcPidController.PidCoefficients pidCoeffs, TrcPidController.FFCoefficients ffCoeffs)
+    {
+        Double pidOutputVolts = getMotorPidOutputVolts();
+        Double ffOutputVolts = getMotorFFOutputVolts();
+
+        if (encoder != null || pidOutputVolts == null || ffOutputVolts == null)
+        {
+            return null;
+        }
+
+        // Scaled units per rotation of the motor controller's position sensor.
+        double scale = Math.abs(sensorScale);
+        double pidScale = scale/pidOutputVolts;
+        double ffScale = scale/ffOutputVolts;
+
+        return new PidParams()
+            .setPidCoefficients(
+                pidCoeffs.kP*pidScale, pidCoeffs.kI*pidScale, pidCoeffs.kD*pidScale, pidCoeffs.kF*ffScale,
+                pidCoeffs.iZone/scale)
+            .setFFCoefficients(ffCoeffs.kS/ffOutputVolts, ffCoeffs.kV*ffScale, ffCoeffs.kA*ffScale)
+            .setPidControlParams(false);
+    }   //convertToMotorGains
 
     /**
      * This method returns the PID coefficients of the motor's velocity PID controller.
@@ -3176,7 +3248,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             {
                 try
                 {
-                    setMotorPositionFFCoefficients(pidParams.ffCoeffs);
+                    setMotorPositionFFCoefficients(getMotorFFCoefficients(pidParams));
                 }
                 catch (UnsupportedOperationException e)
                 {
@@ -3352,7 +3424,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             {
                 try
                 {
-                    setMotorCurrentFFCoefficients(pidParams.ffCoeffs);
+                    setMotorCurrentFFCoefficients(getMotorFFCoefficients(pidParams));
                 }
                 catch (UnsupportedOperationException e)
                 {

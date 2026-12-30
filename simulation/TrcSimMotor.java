@@ -1197,6 +1197,37 @@ public class TrcSimMotor extends TrcMotor
     }   //isVoltageCompensationEnabled
 
     /**
+     * This method returns how many volts the motor controller applies when the output of its own PID controller is 1
+     * (see setPidOutputInVolts).
+     *
+     * @return volts per unit of PID output.
+     */
+    @Override
+    protected Double getMotorPidOutputVolts()
+    {
+        synchronized (TrcSimulator.simLock)
+        {
+            return batteryNominalVoltage == null? TrcUtil.BATTERY_NOMINAL_VOLTAGE:
+                   pidOutputInVolts? 1.0: batteryNominalVoltage;
+        }
+    }   //getMotorPidOutputVolts
+
+    /**
+     * This method returns how many volts the motor controller applies when the output of its own FeedForward is 1 (see
+     * setPidOutputInVolts).
+     *
+     * @return volts per unit of FeedForward output.
+     */
+    @Override
+    protected Double getMotorFFOutputVolts()
+    {
+        synchronized (TrcSimulator.simLock)
+        {
+            return pidOutputInVolts? getMotorPidOutputVolts(): (Double) 1.0;
+        }
+    }   //getMotorFFOutputVolts
+
+    /**
      * This method enables the motor controller's own (native) motion profile for position and velocity control.
      *
      * @param velocity specifies the cruise velocity in rotations per second.

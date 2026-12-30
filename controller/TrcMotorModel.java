@@ -87,6 +87,16 @@ public class TrcMotorModel
         }   //Fit
 
         /**
+         * This method returns the FeedForward coefficients of the fit (kG isn't one of them).
+         *
+         * @return FeedForward coefficients.
+         */
+        public TrcPidController.FFCoefficients getFFCoefficients()
+        {
+            return new TrcPidController.FFCoefficients(kS, kV, kA);
+        }   //getFFCoefficients
+
+        /**
          * This method returns the fit in string form.
          *
          * @return fit in string form.

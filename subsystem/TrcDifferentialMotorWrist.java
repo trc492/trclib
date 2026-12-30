@@ -35,6 +35,7 @@ import trclib.robotcore.TrcExclusiveSubsystem;
 import trclib.robotcore.TrcPresets;
 import trclib.robotcore.TrcRobot;
 import trclib.robotcore.TrcTaskMgr;
+import trclib.sensor.TrcAbsoluteEncoder;
 import trclib.timer.TrcTimer;
 
 /**
@@ -98,6 +99,7 @@ public class TrcDifferentialMotorWrist implements TrcExclusiveSubsystem
         private double[] tiltPosPresets = null;
         private double[] rotatePosPresets = null;
         private boolean positionSyncRequired = false;
+        private Double encoderMaxSpeed = null;
 
         /**
          * This method returns the string format of the Params info.
@@ -121,7 +123,8 @@ public class TrcDifferentialMotorWrist implements TrcExclusiveSubsystem
                    ",presetTolerance=" + presetTolerance +
                    ",tiltPosPresets=" + Arrays.toString(tiltPosPresets) +
                    ",rotatePosPresets=" + Arrays.toString(rotatePosPresets) +
-                   ",positionSyncRequired=" + positionSyncRequired + ")";
+                   ",positionSyncRequired=" + positionSyncRequired +
+                   ",encoderMaxSpeed=" + encoderMaxSpeed + ")";
         }   //toString
 
         /**
@@ -309,6 +312,20 @@ public class TrcDifferentialMotorWrist implements TrcExclusiveSubsystem
             return this;
         }   //setPositionSyncRequired
 
+        /**
+         * This method enables the glitch guard of the motors' absolute encoders that count turns (see
+         * TrcWrapValueConverter.setMaxSpeed): an encoder reading 0 V for a moment then doesn't change the turn count.
+         *
+         * @param maxSpeed specifies the fastest an encoder can turn, in encoder revolutions per second, with margin
+         *        (e.g. twice the top speed).
+         * @return this object for chaining.
+         */
+        public WristParams setEncoderMaxSpeed(double maxSpeed)
+        {
+            this.encoderMaxSpeed = maxSpeed;
+            return this;
+        }   //setEncoderMaxSpeed
+
     }   //class WristParams
 
     /**
@@ -436,7 +453,97 @@ public class TrcDifferentialMotorWrist implements TrcExclusiveSubsystem
         this.tiltProfile = wristParams.tiltProfile;
         this.rotateProfile = wristParams.rotateProfile;
         this.positionValid = !wristParams.positionSyncRequired;
+        if (wristParams.encoderMaxSpeed != null)
+        {
+            setEncoderMaxSpeed(motor1);
+            setEncoderMaxSpeed(motor2);
+        }
     }   //TrcDifferentialMotorWrist
+
+    /**
+     * This method enables the glitch guard of a motor's encoder if it is an absolute encoder that counts turns.
+     *
+     * @param motor specifies the motor.
+     */
+    private void setEncoderMaxSpeed(TrcMotor motor)
+    {
+        TrcAbsoluteEncoder encoder = getTurnCountingEncoder(motor);
+
+        if (encoder != null)
+        {
+            encoder.setMaxSpeed(wristParams.encoderMaxSpeed);
+        }
+        else
+        {
+            tracer.traceWarn(instanceName, motor + ": no absolute encoder that counts turns, so no glitch guard.");
+        }
+    }   //setEncoderMaxSpeed
+
+    /**
+     * This method returns a motor's encoder if it is an absolute encoder that counts turns.
+     *
+     * @param motor specifies the motor.
+     * @return the motor's absolute encoder, null if it has none or it doesn't count turns.
+     */
+    private static TrcAbsoluteEncoder getTurnCountingEncoder(TrcMotor motor)
+    {
+        return motor.getEncoder() instanceof TrcAbsoluteEncoder encoder && encoder.isTaskEnabled()? encoder: null;
+    }   //getTurnCountingEncoder
+
+    /**
+     * This method syncs the wrist positions with the wrist at a known pose (its start pose, or e.g. stowed). Both
+     * motors must have an absolute encoder. It wakes the motors (zero power), waits for each motor's position to be
+     * valid and settled, sets the turn count of the encoders that have one so that the motor position matches the pose,
+     * and marks the wrist position valid if all of it succeeded. Call it once during init, with the wrist at the pose.
+     * It blocks for up to the sync timeout per motor.
+     *
+     * @param syncParams specifies the settling parameters and the minimum valid raw reading, null for the defaults.
+     * @param tiltPos specifies the tilt position of the pose in degrees.
+     * @param rotatePos specifies the rotate position of the pose in degrees.
+     * @return true if the positions are valid, false otherwise (the wrist refuses position control).
+     */
+    public boolean syncPosition(TrcMotor.SyncParams syncParams, double tiltPos, double rotatePos)
+    {
+        // Wake the servos without moving them (an Axon encoder reads 0 V while its servo has no power).
+        cancel();
+
+        boolean valid = motor1.waitForValidPosition(syncParams) && motor2.waitForValidPosition(syncParams);
+
+        if (valid)
+        {
+            syncEncoder(motor1, getMotor1Position(tiltPos, rotatePos));
+            syncEncoder(motor2, getMotor2Position(tiltPos, rotatePos));
+            tracer.traceInfo(
+                instanceName, "Synced to tilt=%.2f, rotate=%.2f: m1=%.2f, m2=%.2f, tilt=%.2f, rotate=%.2f",
+                tiltPos, rotatePos, motor1.getPosition(), motor2.getPosition(), getTiltPosition(),
+                getRotatePosition());
+        }
+        else
+        {
+            tracer.traceErr(
+                instanceName, "Wrist encoders not settled (no power or unplugged?): position control off.");
+        }
+        setPositionValid(valid);
+
+        return valid;
+    }   //syncPosition
+
+    /**
+     * This method sets the turn count of a motor's absolute encoder so that its position matches the expected one. A
+     * motor with an encoder that doesn't count turns keeps its position.
+     *
+     * @param motor specifies the motor.
+     * @param expectedPos specifies the expected motor position.
+     */
+    private static void syncEncoder(TrcMotor motor, double expectedPos)
+    {
+        TrcAbsoluteEncoder encoder = getTurnCountingEncoder(motor);
+
+        if (encoder != null)
+        {
+            encoder.syncPosition(expectedPos);
+        }
+    }   //syncEncoder
 
     /**
      * This method creates an axis PID controller and applies the PID parameters to it.
