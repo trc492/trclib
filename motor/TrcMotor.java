@@ -1287,8 +1287,8 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         {
             // If motor supports soft limits natively, it is using sensor units
             // Convert the limits back to sensor units.
-            double lowerLimitSensorUnits = convertPositionToSensorUnits(lowerLimit);
-            double upperLimitSensorUnits = convertPositionToSensorUnits(upperLimit);
+            Double lowerLimitSensorUnits = lowerLimit != null? convertPositionToSensorUnits(lowerLimit): null;
+            Double upperLimitSensorUnits = upperLimit != null? convertPositionToSensorUnits(upperLimit): null;
             if (swapped)
             {
                 setMotorRevSoftPositionLimit(upperLimitSensorUnits);
