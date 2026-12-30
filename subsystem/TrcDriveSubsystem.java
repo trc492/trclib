@@ -27,8 +27,17 @@ import trclib.dataprocessor.TrcUtil;
 import trclib.dataprocessor.TrcWarpSpace;
 import trclib.drivebase.TrcDriveBase;
 import trclib.drivebase.TrcDriveBase.DriveOrientation;
+import trclib.drivebase.TrcDriveBase.MotorIndex;
 import trclib.drivebase.TrcSwerveDrive;
+import trclib.drivebase.TrcSwerveModule;
+import trclib.motor.TrcMotor;
+import trclib.pathdrive.TrcPidDrive;
+import trclib.pathdrive.TrcPose2d;
+import trclib.pathdrive.TrcPurePursuitDrive;
+import trclib.robotcore.TrcDataLog;
 import trclib.robotcore.TrcDbgTrace;
+import trclib.sensor.TrcEncoder;
+import trclib.sensor.TrcGyro;
 
 /**
  * This class implements a platform independent drive base subsystem: what the driver can do with the drive base (see
@@ -84,6 +93,22 @@ public abstract class TrcDriveSubsystem
     public static final String DBKEY_SHOW_DRIVE_POWER       = "TeleOp/ShowDrivePower";      //Boolean
     public static final String DBKEY_DRIVE_POWER            = "TeleOp/DrivePower";          //String
 
+    // Dashboard keys of the status. Pose, velocity and gyro are always shown, the others only if turned on by the
+    // DEBUG and SHOW keys.
+    public static final String DBKEY_DEBUG_DRIVEBASE        = "Preferences/DebugDriveBase"; //Boolean
+    public static final String DBKEY_DEBUG_PIDDRIVE         = "Preferences/DebugPidDrive";  //Boolean
+    public static final String DBKEY_SHOW_DRIVE_GRAPH       = "Preferences/ShowDriveGraph"; //Boolean
+    public static final String DBKEY_ROBOT_POSE             = "DriveBase/RobotPose";        //String
+    public static final String DBKEY_GYRO_YAW               = "DriveBase/GyroYaw";          //Number
+    public static final String DBKEY_ROBOT_VEL              = "DriveBase/RobotVel";         //String
+    public static final String DBKEY_DRIVE_ENC              = "DriveBase/DriveEnc";         //String
+    public static final String DBKEY_STEER_FRONT            = "DriveBase/SteerFront";       //String
+    public static final String DBKEY_STEER_BACK             = "DriveBase/SteerBack";        //String
+    public static final String DBKEY_XPID_INFO              = "DriveBase/XPidInfo";         //String
+    public static final String DBKEY_YPID_INFO              = "DriveBase/YPidInfo";         //String
+    public static final String DBKEY_TURNPID_INFO           = "DriveBase/TurnPidInfo";      //String
+    private static final String GRAPH_KEY_PREFIX            = "DriveGraph/";
+
     public static final double DEF_DRIVE_NORMAL_SCALE       = 1.0;
     public static final double DEF_DRIVE_SLOW_SCALE         = 0.2;
     public static final double DEF_TURN_NORMAL_SCALE        = 0.75;
@@ -93,14 +118,55 @@ public abstract class TrcDriveSubsystem
     private TrcDriveBase driveBase = null;
     // Same object as driveBase if it is a swerve drive, null if not. Only a swerve drive has X mode.
     private TrcSwerveDrive swerveDrive = null;
+    private TrcDriveBase.BaseParams baseParams = null;
+    private TrcPurePursuitDrive purePursuitDrive = null;
+    private TrcPidDrive pidDrive = null;
+    private TrcGyro imu = null;
+    private TrcEncoder[] steerEncoders = null;
+    // Turn PID controller of purePursuitDrive, null if there is none.
     private TrcPidController turnPidCtrl = null;
-    private double turnTolerance = 0.0;
-    private double turnPowerLimit = 1.0;
     private double driveScale = DEF_DRIVE_NORMAL_SCALE;
     private double turnScale = DEF_TURN_NORMAL_SCALE;
     private boolean xModeEnabled = false;
     // Field heading the robot is turning to, null if none.
     private Double lockedHeading = null;
+    // Data log entries (see updateDataLog).
+    // Robot field pose: AdvantageScope shows it on its field views and replays the robot's movement on the game field.
+    private final TrcDataLog.Pose2dEntry poseEntry = new TrcDataLog.Pose2dEntry(instanceName + "/pose");
+    // Drive target while PID drive or Pure Pursuit drive is active, and the path point Pure Pursuit is following:
+    // AdvantageScope shows them as ghost robots next to the robot pose.
+    private final TrcDataLog.Pose2dEntry targetPoseEntry = new TrcDataLog.Pose2dEntry(instanceName + "/targetPose");
+    private final TrcDataLog.Pose2dEntry followingPointEntry =
+        new TrcDataLog.Pose2dEntry(instanceName + "/followingPoint");
+    // Motor values: one value per motor, in MotorIndex order.
+    private final TrcDataLog.DoubleArrayEntry driveEncEntry =
+        new TrcDataLog.DoubleArrayEntry(instanceName + "/driveEnc", null);
+    private final TrcDataLog.DoubleArrayEntry drivePowerEntry =
+        new TrcDataLog.DoubleArrayEntry(instanceName + "/drivePower", null);
+    private final TrcDataLog.DoubleArrayEntry driveVelEntry =
+        new TrcDataLog.DoubleArrayEntry(instanceName + "/driveVel", null);
+    private final TrcDataLog.DoubleArrayEntry driveTargetVelEntry =
+        new TrcDataLog.DoubleArrayEntry(instanceName + "/driveTargetVel", null);
+    private final TrcDataLog.DoubleArrayEntry driveCurrentEntry =
+        new TrcDataLog.DoubleArrayEntry(instanceName + "/driveCurrent", "A");
+    private final TrcDataLog.DoubleArrayEntry steerAngleEntry =
+        new TrcDataLog.DoubleArrayEntry(instanceName + "/steerAngle", "deg");
+    private final TrcDataLog.DoubleArrayEntry steerTargetEntry =
+        new TrcDataLog.DoubleArrayEntry(instanceName + "/steerTarget", "deg");
+    private TrcMotor[] driveMotors = null;
+    // Null if the drive base isn't swerve or it steers with servos.
+    private TrcMotor[] steerMotors = null;
+    // Values of one motor group, reused by updateDataLog so it allocates nothing on the IO thread (each entry copies
+    // them).
+    private double[] driveValues = null;
+    private double[] steerValues = null;
+    // Dashboard keys of the graphs of each motor, created once so updateStatus allocates nothing for them.
+    private String[] driveVelKeys = null;
+    private String[] driveTargetVelKeys = null;
+    private String[] steerAngleKeys = null;
+    private String[] steerTargetKeys = null;
+    // The PID info shows the drive that was active last: true for PID drive, false for Pure Pursuit drive.
+    private boolean showPidDrive = false;
 
     /**
      * Constructor: Creates an instance of the object.
@@ -114,24 +180,70 @@ public abstract class TrcDriveSubsystem
     }   //TrcDriveSubsystem
 
     /**
-     * This method sets the drive base the driver controls.
+     * This method sets the drive base the driver controls. Call it once, in the constructor of the subclass.
      *
      * @param driveBase specifies the drive base.
-     * @param turnPidCtrl specifies the PID controller for locking the heading, null if the robot can't do it. Its set
-     *        point must be absolute.
-     * @param turnTolerance specifies the heading tolerance in degrees for locking the heading.
-     * @param turnPowerLimit specifies the maximum turn power for locking the heading.
+     * @param baseParams specifies the drive base parameters.
+     * @param purePursuitDrive specifies the Pure Pursuit drive, null if none. Without it, the robot can't lock its
+     *        heading.
+     * @param pidDrive specifies the PID drive, null if none.
+     * @param imu specifies the gyro for the status, null if none.
+     * @param steerEncoders specifies the absolute steer encoders of a swerve drive for the status, in MotorIndex order,
+     *        null if none.
      */
     protected void setDriveBase(
-        TrcDriveBase driveBase, TrcPidController turnPidCtrl, double turnTolerance, double turnPowerLimit)
+        TrcDriveBase driveBase, TrcDriveBase.BaseParams baseParams, TrcPurePursuitDrive purePursuitDrive,
+        TrcPidDrive pidDrive, TrcGyro imu, TrcEncoder[] steerEncoders)
     {
         this.driveBase = driveBase;
         this.swerveDrive = driveBase instanceof TrcSwerveDrive? (TrcSwerveDrive) driveBase: null;
-        this.turnPidCtrl = turnPidCtrl;
-        this.turnTolerance = turnTolerance;
-        this.turnPowerLimit = turnPowerLimit;
+        this.baseParams = baseParams;
+        this.purePursuitDrive = purePursuitDrive;
+        this.pidDrive = pidDrive;
+        this.imu = imu;
+        this.steerEncoders = steerEncoders;
+        turnPidCtrl = purePursuitDrive != null? purePursuitDrive.getTurnPidCtrl(): null;
+        showPidDrive = purePursuitDrive == null;
+
+        driveMotors = driveBase.getMotors();
+        driveValues = new double[driveMotors.length];
+        driveVelKeys = createGraphKeys(driveMotors, "/Velocity");
+        driveTargetVelKeys = createGraphKeys(driveMotors, "/TargetVelocity");
+        if (swerveDrive != null && swerveDrive.getSwerveModules()[0].steerMotor != null)
+        {
+            TrcSwerveModule[] modules = swerveDrive.getSwerveModules();
+
+            steerMotors = new TrcMotor[modules.length];
+            for (int i = 0; i < modules.length; i++)
+            {
+                steerMotors[i] = modules[i].steerMotor;
+            }
+            steerValues = new double[steerMotors.length];
+            steerAngleKeys = createGraphKeys(steerMotors, "/Angle");
+            steerTargetKeys = createGraphKeys(steerMotors, "/TargetAngle");
+        }
+
         setSlowDrive(false);
     }   //setDriveBase
+
+    /**
+     * This method creates the dashboard keys of a graph, one for each motor.
+     *
+     * @param motors specifies the motors.
+     * @param suffix specifies the end of the keys.
+     * @return dashboard keys.
+     */
+    private String[] createGraphKeys(TrcMotor[] motors, String suffix)
+    {
+        String[] keys = new String[motors.length];
+
+        for (int i = 0; i < keys.length; i++)
+        {
+            keys[i] = GRAPH_KEY_PREFIX + motors[i].getName() + suffix;
+        }
+
+        return keys;
+    }   //createGraphKeys
 
     /**
      * This method returns the field heading that faces away from the driver, for field oriented driving and locking the
@@ -268,9 +380,10 @@ public abstract class TrcDriveSubsystem
         // The robot heading isn't limited to one turn, go to the closest one.
         double targetHeading = TrcWarpSpace.getOptimizedTarget(lockedHeading, currHeading, 360.0);
 
-        if (turnPidCtrl != null && Math.abs(targetHeading - currHeading) > turnTolerance)
+        if (turnPidCtrl != null && Math.abs(targetHeading - currHeading) > baseParams.turnPidTolerance)
         {
-            turnPower = TrcUtil.clipRange(turnPidCtrl.calculate(currHeading, targetHeading), turnPowerLimit);
+            turnPower = TrcUtil.clipRange(
+                turnPidCtrl.calculate(currHeading, targetHeading), baseParams.turnPowerLimit);
             driveTracer.traceDebug(
                 instanceName, "currHeading=%f, lockedHeading=%f, targetHeading=%f, turnPower=%f",
                 currHeading, lockedHeading, targetHeading, turnPower);
@@ -395,5 +508,266 @@ public abstract class TrcDriveSubsystem
             }
         }
     }   //subsystemControl
+
+    /**
+     * This method appends the state of the drive base to its data log entries. If the subclass overrides it to log
+     * more, it must call this method too.
+     *
+     * @param slowLoop specifies true if this is a slow loop, false otherwise.
+     */
+    @Override
+    public void updateDataLog(boolean slowLoop)
+    {
+        if (driveBase == null)
+        {
+            return;
+        }
+
+        poseEntry.append(driveBase.getFieldPosition());
+        if (purePursuitDrive != null && purePursuitDrive.isActive())
+        {
+            TrcPose2d targetPose = purePursuitDrive.getTargetFieldPosition();
+            TrcPose2d followingPoint = purePursuitDrive.getFollowingPointFieldPosition();
+
+            if (targetPose != null)
+            {
+                targetPoseEntry.append(targetPose);
+            }
+
+            if (followingPoint != null)
+            {
+                followingPointEntry.append(followingPoint);
+            }
+        }
+        else if (pidDrive != null && pidDrive.isActive())
+        {
+            TrcPose2d targetPose = pidDrive.getAbsoluteTargetPose();
+
+            if (targetPose != null)
+            {
+                targetPoseEntry.append(targetPose);
+            }
+        }
+
+        for (int i = 0; i < driveMotors.length; i++)
+        {
+            driveValues[i] = driveMotors[i].getPosition();
+        }
+        driveEncEntry.append(driveValues);
+
+        for (int i = 0; i < driveMotors.length; i++)
+        {
+            driveValues[i] = driveMotors[i].getPower();
+        }
+        drivePowerEntry.append(driveValues);
+
+        if (driveBase.isDriveVelocityControlEnabled())
+        {
+            for (int i = 0; i < driveMotors.length; i++)
+            {
+                driveValues[i] = driveMotors[i].getVelocity();
+            }
+            driveVelEntry.append(driveValues);
+
+            for (int i = 0; i < driveMotors.length; i++)
+            {
+                driveValues[i] = driveMotors[i].getPidTarget();
+            }
+            driveTargetVelEntry.append(driveValues);
+        }
+
+        if (slowLoop)
+        {
+            for (int i = 0; i < driveMotors.length; i++)
+            {
+                driveValues[i] = driveMotors[i].getCurrent();
+            }
+            driveCurrentEntry.append(driveValues);
+        }
+
+        if (steerMotors != null)
+        {
+            for (int i = 0; i < steerMotors.length; i++)
+            {
+                steerValues[i] = steerMotors[i].getPosition();
+            }
+            steerAngleEntry.append(steerValues);
+
+            for (int i = 0; i < steerMotors.length; i++)
+            {
+                steerValues[i] = steerMotors[i].getPidTarget();
+            }
+            steerTargetEntry.append(steerValues);
+        }
+    }   //updateDataLog
+
+    /**
+     * This method updates the dashboard with the status of the drive base. It reads the sensors instead of showing the
+     * logged values, because the data log doesn't run while the robot is disabled. If the subclass overrides it to show
+     * more, it must call this method too.
+     *
+     * @param lineNum specifies the starting line number to print the subsystem status.
+     * @param slowLoop specifies true if this is a slow loop, false otherwise.
+     * @return updated line number for the next subsystem to print.
+     */
+    @Override
+    public int updateStatus(int lineNum, boolean slowLoop)
+    {
+        if (driveBase != null)
+        {
+            if (slowLoop)
+            {
+                dashboard.putString(DBKEY_ROBOT_POSE, driveBase.getFieldPosition().toString());
+                dashboard.putString(DBKEY_ROBOT_VEL, driveBase.getRobotVelocity().toString());
+                if (imu != null)
+                {
+                    dashboard.putNumber(DBKEY_GYRO_YAW, imu.getZHeading().value);
+                }
+
+                if (dashboard.getBoolean(DBKEY_DEBUG_DRIVEBASE, false))
+                {
+                    showEncoders();
+                }
+
+                if (dashboard.getBoolean(DBKEY_DEBUG_PIDDRIVE, false))
+                {
+                    showPidInfo();
+                }
+            }
+
+            // Graphs need fast updates.
+            if (dashboard.getBoolean(DBKEY_SHOW_DRIVE_GRAPH, false))
+            {
+                showGraphs();
+            }
+        }
+
+        return lineNum;
+    }   //updateStatus
+
+    /**
+     * This method shows the drive and steer encoders on the dashboard.
+     */
+    private void showEncoders()
+    {
+        double sum = 0.0;
+        StringBuilder sb = new StringBuilder();
+
+        for (int i = 0; i < driveMotors.length; i++)
+        {
+            double pos = driveMotors[i].getPosition();
+            sum += pos;
+            sb.append(String.format("%s=%.0f, ", MotorIndex.values()[i], pos));
+        }
+        sb.append(String.format("avg=%.0f", sum/driveMotors.length));
+        dashboard.putString(DBKEY_DRIVE_ENC, sb.toString());
+
+        if (steerMotors != null)
+        {
+            dashboard.putString(
+                DBKEY_STEER_FRONT, getSteerInfo(MotorIndex.FrontLeft) + ", " + getSteerInfo(MotorIndex.FrontRight));
+            dashboard.putString(
+                DBKEY_STEER_BACK, getSteerInfo(MotorIndex.BackLeft) + ", " + getSteerInfo(MotorIndex.BackRight));
+        }
+    }   //showEncoders
+
+    /**
+     * This method returns the steer readings of a swerve module for display.
+     *
+     * @param motorIndex specifies the swerve module.
+     * @return steer angle in degrees, position of the steer motor encoder and of the absolute encoder in their raw
+     *         units.
+     */
+    private String getSteerInfo(MotorIndex motorIndex)
+    {
+        int index = motorIndex.value;
+        String info = String.format(
+            "%s: angle=%.1f, motorEnc=%.3f",
+            motorIndex, swerveDrive.getSwerveModules()[index].getSteerAngle(), steerMotors[index].getMotorPosition());
+
+        if (steerEncoders != null)
+        {
+            info += String.format(", absEnc=%.3f", steerEncoders[index].getRawPosition());
+        }
+
+        return info;
+    }   //getSteerInfo
+
+    /**
+     * This method shows the state of the PID controllers of the drive that was active last on the dashboard.
+     */
+    private void showPidInfo()
+    {
+        if (purePursuitDrive != null && purePursuitDrive.isActive())
+        {
+            showPidDrive = false;
+        }
+        else if (pidDrive != null && pidDrive.isActive())
+        {
+            showPidDrive = true;
+        }
+
+        if (!showPidDrive)
+        {
+            showPidInfo(DBKEY_XPID_INFO, purePursuitDrive.getXPosPidCtrl());
+            showPidInfo(DBKEY_YPID_INFO, purePursuitDrive.getYPosPidCtrl());
+            showPidInfo(DBKEY_TURNPID_INFO, purePursuitDrive.getTurnPidCtrl());
+        }
+        else if (pidDrive != null)
+        {
+            showPidInfo(DBKEY_XPID_INFO, pidDrive.getXPidCtrl());
+            showPidInfo(DBKEY_YPID_INFO, pidDrive.getYPidCtrl());
+            showPidInfo(DBKEY_TURNPID_INFO, pidDrive.getTurnPidCtrl());
+        }
+    }   //showPidInfo
+
+    /**
+     * This method shows the state of a PID controller on the dashboard.
+     *
+     * @param key specifies the dashboard key.
+     * @param pidCtrl specifies the PID controller, null if the drive doesn't have it.
+     */
+    private void showPidInfo(String key, TrcPidController pidCtrl)
+    {
+        if (pidCtrl != null)
+        {
+            dashboard.putString(
+                key,
+                String.format(
+                    "%s: Input=%.3f, Target=%.3f, Error=%.3f, Output=%.3f",
+                    pidCtrl, pidCtrl.getCurrentInput(), pidCtrl.getPositionSetpoint(), pidCtrl.getError(),
+                    pidCtrl.getOutput()));
+        }
+    }   //showPidInfo
+
+    /**
+     * This method puts the values of the motor graphs on the dashboard: wheel velocity and its target if the drive base
+     * uses velocity control, steer angle and its target if it is a swerve drive.
+     */
+    private void showGraphs()
+    {
+        if (driveBase.isDriveVelocityControlEnabled())
+        {
+            for (int i = 0; i < driveMotors.length; i++)
+            {
+                dashboard.putNumber(driveVelKeys[i], driveMotors[i].getVelocity());
+                dashboard.putNumber(driveTargetVelKeys[i], driveMotors[i].getPidTarget());
+            }
+        }
+
+        if (steerMotors != null)
+        {
+            for (int i = 0; i < steerMotors.length; i++)
+            {
+                double angle = steerMotors[i].getPosition();
+                double error = steerMotors[i].getPidTarget() - angle;
+
+                // The steer angle isn't limited to one turn. Keep the difference to the target visible.
+                angle %= 360.0;
+                dashboard.putNumber(steerAngleKeys[i], angle);
+                dashboard.putNumber(steerTargetKeys[i], angle + error);
+            }
+        }
+    }   //showGraphs
 
 }   //class TrcDriveSubsystem

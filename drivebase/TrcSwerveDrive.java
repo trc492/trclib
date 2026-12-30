@@ -125,6 +125,16 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
     }   //zeroCalibrateSteering
 
     /**
+     * This method returns the swerve modules, in MotorIndex order.
+     *
+     * @return array of swerve modules.
+     */
+    public TrcSwerveModule[] getSwerveModules()
+    {
+        return swerveModules;
+    }   //getSwerveModules
+
+    /**
      * This method returns the wheel base width.
      *
      * @return wheel base width.

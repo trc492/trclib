@@ -93,7 +93,7 @@ public class TrcPidDrive
     private TrcRobotBattery battery = null;
 
     private boolean savedReferencePose = false;
-    private TrcWarpSpace warpSpace = null;
+    private final TrcWarpSpace warpSpace;
     private boolean warpSpaceEnabled = true;
     private boolean absTargetModeEnabled = false;
     private boolean noOscillation = false;
@@ -148,11 +148,7 @@ public class TrcPidDrive
         driveTaskObj = TrcTaskMgr.createTask(instanceName + ".driveTask", this::driveTask);
         stopTaskObj = TrcTaskMgr.createTask(instanceName + ".stopTask", this::stopTask);
 
-        if (turnPidCtrl.hasAbsoluteSetPoint())
-        {
-            warpSpace = new TrcWarpSpace(instanceName, 0.0, 360.0);
-        }
-
+        warpSpace = new TrcWarpSpace(instanceName, 0.0, 360.0);
         pidDriveTaskProfiler = new TrcLoopProfiler(instanceName);
     }   //TrcPidDrive
 
@@ -304,7 +300,9 @@ public class TrcPidDrive
     }   //isWarpSpaceEnabled
 
     /**
-     * This method enables/disables warpspace processing when doing a PID controlled turn.
+     * This method enables/disables warpspace processing when doing a PID controlled turn. With warpspace (default), a
+     * turn to an absolute set point goes the short way, so it is never more than 180 degrees. Disable it to turn
+     * exactly as asked, e.g. to check the turn PID with a full turn.
      *
      * @param enabled specifies true to enable warpspace processing, false to disable.
      */
@@ -1223,7 +1221,7 @@ public class TrcPidDrive
                 manualY = yPower;
                 if (turnPidCtrl != null)
                 {
-                    turnPidCtrl.setTarget(headingTarget);
+                    turnPidCtrl.setTarget(headingTarget, warpSpaceEnabled? warpSpace: null);
                     turnPidCtrl.startStallDetection();
                 }
                 maintainHeading = true;
