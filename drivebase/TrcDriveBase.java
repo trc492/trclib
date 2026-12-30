@@ -34,7 +34,6 @@ import org.wpilib.math.util.UnitConversions;
 
 import java.util.Arrays;
 import java.util.Stack;
-import java.util.function.DoubleSupplier;
 
 import trclib.controller.TrcPidController;
 import trclib.dataprocessor.TrcUtil;
@@ -657,11 +656,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     private Double gyroAssistHeading = null;
     private boolean robotTurning = false;
 
-    private TrcPidController xTippingPidCtrl = null;
-    private TrcPidController yTippingPidCtrl = null;
-    private double xTippingTolerance = 0.0;
-    private double yTippingTolerance = 0.0;
-    private boolean antiTippingEnabled = false;
     private Odometry referenceOdometry = null;
 
     /**
@@ -1414,107 +1408,6 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
 
         return gyroAssistPower;
     }   //getGyroAssistPower
-
-    /**
-     * This method enables anti-tipping drive.
-     *
-     * @param xTippingPidCoeffs specifies the anti-tipping PID controller coefficients for the X (forward) direction.
-     * @param xTolerance specifies the X tipping tolerance.
-     * @param xPidInput specifies the X PidInput provider (tipping forward/backward, e.g. the gyro pitch).
-     * @param yTippingPidCoeffs specifies the anti-tipping PID controller coefficients for the Y (left) direction, null
-     *        for non-holonomic drive base.
-     * @param yTolerance specifies the Y tipping tolerance.
-     * @param yPidInput specifies the Y PidInput provider (tipping sideways, e.g. the gyro roll).
-     */
-    public void enableAntiTipping(
-        TrcPidController.PidCoefficients xTippingPidCoeffs, double xTolerance, DoubleSupplier xPidInput,
-        TrcPidController.PidCoefficients yTippingPidCoeffs, double yTolerance, DoubleSupplier yPidInput)
-    {
-        if (xTippingPidCoeffs == null || xPidInput == null)
-        {
-            throw new IllegalArgumentException("xTippingPidParams and xPidInput must not be null.");
-        }
-
-        if (yTippingPidCoeffs != null)
-        {
-            if (yPidInput == null)
-            {
-                throw new IllegalArgumentException("yPidInput must not be null.");
-            }
-
-            yTippingPidCtrl = new TrcPidController("yAntiTippingPidCtrl", yTippingPidCoeffs, yPidInput);
-            yTippingPidCtrl.setAbsoluteSetPoint(true);
-            yTippingPidCtrl.setTarget(yPidInput.getAsDouble());
-            yTippingTolerance = yTolerance;
-        }
-
-        xTippingPidCtrl = new TrcPidController("xAntiTippingPidCtrl", xTippingPidCoeffs, xPidInput);
-        xTippingPidCtrl.setAbsoluteSetPoint(true);
-        xTippingPidCtrl.setTarget(xPidInput.getAsDouble());
-        xTippingTolerance = xTolerance;
-
-        antiTippingEnabled = true;
-    }   //enableAntiTipping
-
-    /**
-     * This method enables anti-tipping drive.
-     *
-     * @param xTippingPidCoeffs specifies the anti-tipping PID controller coefficients for the X (forward) direction.
-     * @param xTolerance specifies the X tipping tolerance.
-     * @param xPidInput specifies the X PidInput provider (tipping forward/backward, e.g. the gyro pitch).
-     */
-    public void enableAntiTipping(
-        TrcPidController.PidCoefficients xTippingPidCoeffs, double xTolerance, DoubleSupplier xPidInput)
-    {
-        enableAntiTipping(xTippingPidCoeffs, xTolerance, xPidInput, null, 0.0, null);
-    }   //enableAntiTipping
-
-    /**
-     * This method disables anti-tipping drive.
-     */
-    public void disableAntiTipping()
-    {
-        xTippingPidCtrl = null;
-        yTippingPidCtrl = null;
-        antiTippingEnabled = false;
-    }   //disableAntiTipping
-
-    /**
-     * This method checks if anti-tipping drive is enabled.
-     *
-     * @return true if anti-tipping drive is enabled, false otherwise.
-     */
-    public boolean isAntiTippingEnabled()
-    {
-        return antiTippingEnabled;
-    }   //isAntiTippingEnabled
-
-    /**
-     * This method calculates and returns the anti-tipping power.
-     *
-     * @param xTippingControl specifies true for the X (forward) anti-tipping power, false for the Y (left) one.
-     * @return calculated anti-tipping power.
-     */
-    public double getAntiTippingPower(boolean xTippingControl)
-    {
-        double power;
-        TrcPidController tippingPidCtrl = xTippingControl? xTippingPidCtrl: yTippingPidCtrl;
-        double tolerance = xTippingControl? xTippingTolerance: yTippingTolerance;
-
-        if (tippingPidCtrl == null)
-        {
-            // No Y anti-tipping configured (non-holonomic drive base).
-            return 0.0;
-        }
-
-        power = tippingPidCtrl.calculate();
-        if (Math.abs(tippingPidCtrl.getError()) <= tolerance)
-        {
-            power = 0.0;
-        }
-
-        return power;
-    }   //getAntiTippingPower
 
     /**
      * This method checks if it supports holonomic drive. Subclasses that support holonomic drive should override

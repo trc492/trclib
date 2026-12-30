@@ -162,13 +162,6 @@ public class TrcDifferentialDrive extends TrcDriveBase
                 rightPower += assistPower;
             }
 
-            if (isAntiTippingEnabled())
-            {
-                double antiTippingPower = getAntiTippingPower(true);
-                leftPower += antiTippingPower;
-                rightPower += antiTippingPower;
-            }
-
             double maxMag = Math.max(Math.abs(leftPower), Math.abs(rightPower));
             if (maxMag > 1.0)
             {

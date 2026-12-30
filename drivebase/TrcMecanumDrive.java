@@ -112,15 +112,6 @@ public class TrcMecanumDrive extends TrcDifferentialDrive
                 turnPower += getGyroAssistPower(turnPower);
             }
 
-            if (isAntiTippingEnabled())
-            {
-                // Anti-tipping power is robot relative, make it relative to the same direction as xPower and yPower.
-                Translation2d antiTippingPower =
-                    new Translation2d(getAntiTippingPower(true), getAntiTippingPower(false)).rotateBy(heading);
-                xPower += antiTippingPower.getX();
-                yPower += antiTippingPower.getY();
-            }
-
             MecanumDrive.WheelVelocities wheelPowers =
                 MecanumDrive.driveCartesianIK(xPower, yPower, turnPower, heading);
             setWheelPower(motors[MotorIndex.FrontLeft.value], wheelPowers.frontLeft);

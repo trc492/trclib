@@ -364,14 +364,6 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
             }
 
             Rotation2d heading = gyroAngle != null? Rotation2d.fromDegrees(gyroAngle): Rotation2d.ZERO;
-            if (isAntiTippingEnabled())
-            {
-                // Anti-tipping power is robot relative, make it relative to the same direction as xPower and yPower.
-                Translation2d antiTippingPower =
-                    new Translation2d(getAntiTippingPower(true), getAntiTippingPower(false)).rotateBy(heading);
-                xPower += antiTippingPower.getX();
-                yPower += antiTippingPower.getY();
-            }
 
             double maxWheelVelocity = getMaxWheelVelocity();
             ChassisVelocities robotVelocity =
