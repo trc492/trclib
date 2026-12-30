@@ -22,33 +22,20 @@
 
 package trclib.simulation;
 
-import org.wpilib.math.geometry.Pose2d;
 import org.wpilib.math.geometry.Rotation2d;
 import org.wpilib.math.geometry.Translation2d;
 import org.wpilib.math.geometry.Twist2d;
 import org.wpilib.math.kinematics.SwerveDriveKinematics;
 import org.wpilib.math.kinematics.SwerveModulePosition;
 
-import trclib.pathdrive.TrcPose2d;
-
 /**
- * This class simulates how a swerve robot moves. Its wheels are simulated mechanisms (TrcSimMechanism) driven by the
- * simulated drive and steer motors. In every simulation step, it moves the robot by how much the wheels have rolled in
- * the direction they are steered. Give it to TrcSimulator.setDriveBase after creating it.
- * <p>
- * The wheels never slip, and the robot doesn't hit anything: there are no field walls, field elements or other robots.
+ * This class simulates how a swerve robot moves (see TrcSimDriveBase): its wheels roll in the direction they are
+ * steered. The steering is also simulated mechanisms (TrcSimMechanism), driven by the simulated steer motors.
  */
-public class TrcSimSwerveDrive
+public class TrcSimSwerveDrive extends TrcSimDriveBase
 {
-    private final TrcSimMechanism[] driveMechanisms;
     private final TrcSimMechanism[] steerMechanisms;
     private final SwerveDriveKinematics kinematics;
-    // The states are guarded by TrcSimulator.simLock.
-    private final double[] prevDrivePositions;
-    private Pose2d pose = new Pose2d();
-    // The heading of a Pose2d is limited to one turn.
-    private double heading = 0.0;       //in degrees
-    private double turnRate = 0.0;      //in degrees per second
 
     /**
      * Constructor: Creates an instance of the object. The arrays have one entry for each swerve module, in the same
@@ -63,99 +50,35 @@ public class TrcSimSwerveDrive
     public TrcSimSwerveDrive(
         TrcSimMechanism[] driveMechanisms, TrcSimMechanism[] steerMechanisms, Translation2d... wheelLocations)
     {
+        super(driveMechanisms);
         if (driveMechanisms.length != wheelLocations.length || steerMechanisms.length != wheelLocations.length)
         {
             throw new IllegalArgumentException(
                 "Must have the same number of drive mechanisms, steer mechanisms and wheel locations.");
         }
 
-        this.driveMechanisms = driveMechanisms;
         this.steerMechanisms = steerMechanisms;
         this.kinematics = new SwerveDriveKinematics(wheelLocations);
-        prevDrivePositions = new double[driveMechanisms.length];
-        for (int i = 0; i < prevDrivePositions.length; i++)
-        {
-            prevDrivePositions[i] = driveMechanisms[i].getPosition();
-        }
     }   //TrcSimSwerveDrive
 
     /**
-     * This method moves the robot by hand, e.g. to its start position.
+     * This method calculates how the wheels have moved the robot in one step.
      *
-     * @param pose specifies the robot pose in inches and degrees.
+     * @param wheelMovements specifies how far each wheel has rolled in inches, in the order of the drive mechanisms.
+     * @return robot movement in inches and radians.
      */
-    public void setPose(TrcPose2d pose)
+    @Override
+    protected Twist2d getRobotMovement(double[] wheelMovements)
     {
-        synchronized (TrcSimulator.simLock)
-        {
-            TrcSimulator.update();
-            this.pose = new Pose2d(pose.x, pose.y, Rotation2d.fromDegrees(pose.angle));
-        }
-    }   //setPose
+        SwerveModulePosition[] moduleMovements = new SwerveModulePosition[wheelMovements.length];
 
-    /**
-     * This method returns where the robot really is, not where its odometry thinks it is.
-     *
-     * @return robot pose in inches and degrees.
-     */
-    public TrcPose2d getPose()
-    {
-        synchronized (TrcSimulator.simLock)
+        for (int i = 0; i < moduleMovements.length; i++)
         {
-            TrcSimulator.update();
-            return new TrcPose2d(pose.getX(), pose.getY(), pose.getRotation().getDegrees());
+            moduleMovements[i] = new SwerveModulePosition(
+                wheelMovements[i], Rotation2d.fromDegrees(steerMechanisms[i].getCurrentPosition()));
         }
-    }   //getPose
 
-    /**
-     * This method returns how much the robot has turned since it was created. Moving it by hand doesn't change it.
-     *
-     * @return heading in degrees, counter-clockwise positive, not limited to one turn.
-     */
-    public double getHeading()
-    {
-        synchronized (TrcSimulator.simLock)
-        {
-            TrcSimulator.update();
-            return heading;
-        }
-    }   //getHeading
-
-    /**
-     * This method returns how fast the robot turns.
-     *
-     * @return turn rate in degrees per second, counter-clockwise positive.
-     */
-    public double getTurnRate()
-    {
-        synchronized (TrcSimulator.simLock)
-        {
-            TrcSimulator.update();
-            return turnRate;
-        }
-    }   //getTurnRate
-
-    /**
-     * This method moves the robot for one step, after the wheels have moved. The caller must hold TrcSimulator.simLock.
-     *
-     * @param dt specifies the time of the step in seconds.
-     */
-    void step(double dt)
-    {
-        SwerveModulePosition[] wheelMovements = new SwerveModulePosition[driveMechanisms.length];
-
-        for (int i = 0; i < wheelMovements.length; i++)
-        {
-            double position = driveMechanisms[i].getCurrentPosition();
-            wheelMovements[i] = new SwerveModulePosition(
-                position - prevDrivePositions[i], Rotation2d.fromDegrees(steerMechanisms[i].getCurrentPosition()));
-            prevDrivePositions[i] = position;
-        }
-        Twist2d movement = kinematics.toTwist2d(wheelMovements);
-        double turn = Math.toDegrees(movement.dtheta);
-        pose = pose.plus(movement.exp());
-        heading += turn;
-        turnRate = turn/dt;
-    }   //step
+        return kinematics.toTwist2d(moduleMovements);
+    }   //getRobotMovement
 
 }   //class TrcSimSwerveDrive

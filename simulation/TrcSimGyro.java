@@ -26,7 +26,7 @@ import trclib.sensor.TrcGyro;
 import trclib.timer.TrcTimer;
 
 /**
- * This class simulates the gyro of a robot with a simulated drive base (TrcSimSwerveDrive). The heading is
+ * This class simulates the gyro of a robot with a simulated drive base (TrcSimDriveBase). The heading is
  * counter-clockwise positive and not limited to one turn. It is exact, a real gyro drifts a little. The robot is always
  * level.
  */
@@ -79,7 +79,7 @@ public class TrcSimGyro extends TrcGyro
     @Override
     public SensorData<Double> getRawZData(DataType dataType)
     {
-        TrcSimSwerveDrive driveBase = TrcSimulator.getDriveBase();
+        TrcSimDriveBase driveBase = TrcSimulator.getDriveBase();
         double value =
             driveBase == null? 0.0:
             dataType == DataType.HEADING? driveBase.getHeading(): driveBase.getTurnRate();

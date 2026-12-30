@@ -49,7 +49,7 @@ import trclib.drivebase.TrcSwerveDrive;
 import trclib.driverio.TrcDashboard;
 import trclib.motor.TrcMotor;
 import trclib.pathdrive.TrcPose2d;
-import trclib.simulation.TrcSimSwerveDrive;
+import trclib.simulation.TrcSimDriveBase;
 import trclib.simulation.TrcSimulator;
 import trclib.subsystem.TrcSubsystem;
 import trclib.timer.TrcTimer;
@@ -761,7 +761,7 @@ public abstract class TrcRobot extends OpModeRobot
     @Override
     public void simulationPeriodic()
     {
-        TrcSimSwerveDrive simDriveBase = TrcSimulator.getDriveBase();
+        TrcSimDriveBase simDriveBase = TrcSimulator.getDriveBase();
 
         TrcSimulator.update();
         if (simDriveBase != null)

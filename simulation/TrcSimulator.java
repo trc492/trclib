@@ -61,7 +61,7 @@ public class TrcSimulator
     private static final ArrayList<TrcSimMotor> motors = new ArrayList<>();
     // The mechanisms by the name of the motor that moves them.
     private static final HashMap<String, TrcSimMechanism> mechanisms = new HashMap<>();
-    private static TrcSimSwerveDrive driveBase = null;
+    private static TrcSimDriveBase driveBase = null;
     private static volatile boolean hardwareSimulated = false;
     private static BooleanSupplier robotEnabled = null;
     private static DoubleConsumer batteryVoltageConsumer = null;
@@ -151,7 +151,7 @@ public class TrcSimulator
      *
      * @param driveBase specifies the simulated drive base.
      */
-    public static void setDriveBase(TrcSimSwerveDrive driveBase)
+    public static void setDriveBase(TrcSimDriveBase driveBase)
     {
         synchronized (simLock)
         {
@@ -166,7 +166,7 @@ public class TrcSimulator
      *
      * @return simulated drive base, null if there is none.
      */
-    public static TrcSimSwerveDrive getDriveBase()
+    public static TrcSimDriveBase getDriveBase()
     {
         synchronized (simLock)
         {
