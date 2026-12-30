@@ -24,6 +24,7 @@ package trclib.drivebase;
 
 import org.wpilib.math.geometry.Rotation2d;
 import org.wpilib.math.geometry.Translation2d;
+import org.wpilib.math.geometry.Twist2d;
 import org.wpilib.math.kinematics.ChassisVelocities;
 import org.wpilib.math.kinematics.SwerveDriveKinematics;
 import org.wpilib.math.kinematics.SwerveModulePosition;
@@ -65,6 +66,46 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
             return this;
         }   //setSteerMotorPidParams
     }   //class SwerveParams
+
+    /**
+     * This class makes the wheel odometry more accurate while the wheels are steering. WPILib calculates as if a wheel
+     * had rolled the whole loop at its steer angle of the end of the loop. The average of the angles at the start and
+     * at the end is much closer to the way the wheel really rolled.
+     */
+    private static class OdometryKinematics extends SwerveDriveKinematics
+    {
+        /**
+         * Constructor: Creates an instance of the object.
+         *
+         * @param wheelLocations specifies the wheel locations in inches from the robot center, X forward and Y left.
+         */
+        OdometryKinematics(Translation2d... wheelLocations)
+        {
+            super(wheelLocations);
+        }   //OdometryKinematics
+
+        /**
+         * This method calculates the movement of the robot between two readings of the wheels.
+         *
+         * @param start specifies the module positions at the start.
+         * @param end specifies the module positions at the end.
+         * @return movement of the robot in inches and radians.
+         */
+        @Override
+        public Twist2d toTwist2d(SwerveModulePosition[] start, SwerveModulePosition[] end)
+        {
+            SwerveModulePosition[] movements = new SwerveModulePosition[start.length];
+
+            for (int i = 0; i < movements.length; i++)
+            {
+                movements[i] = new SwerveModulePosition(
+                    end[i].distance - start[i].distance, start[i].angle.interpolate(end[i].angle, 0.5));
+            }
+
+            return toTwist2d(movements);
+        }   //toTwist2d
+
+    }   //class OdometryKinematics
 
     protected final TrcSwerveModule[] swerveModules;
     private final double wheelBaseLength;
@@ -439,7 +480,8 @@ public class TrcSwerveDrive extends TrcDifferentialDrive
     protected TrcWheelOdometry.Wheels<?, ?> createWheels()
     {
         return new TrcWheelOdometry.Wheels<>(
-            kinematics, this::readModulePositions, this::readModuleVelocities);
+            new OdometryKinematics(TrcWheelOdometry.getWheelLocations(wheelBaseWidth, wheelBaseLength)),
+            this::readModulePositions, this::readModuleVelocities);
     }   //createWheels
 
     /**

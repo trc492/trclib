@@ -159,11 +159,11 @@ public class TrcSimMotor extends TrcMotor
     }   //getMechanism
 
     /**
-     * This method sets the unit of the PID and FeedForward coefficients when voltage compensation is enabled: volts (as
-     * for a TalonFX, the default) or motor power (as for a SPARK MAX). Without voltage compensation, it is always
-     * power.
+     * This method sets the output unit of the PID and FeedForward coefficients. The default is as for a TalonFX: volts
+     * with voltage compensation, motor power without it. A SPARK MAX is different: its PID coefficients are always for
+     * motor power and its FeedForward coefficients (kF too) always for volts.
      *
-     * @param inVolts specifies true if PID control calculates volts, false if it calculates motor power.
+     * @param inVolts specifies true if the units are as for a TalonFX, false if they are as for a SPARK MAX.
      */
     public void setPidOutputInVolts(boolean inVolts)
     {
@@ -217,8 +217,9 @@ public class TrcSimMotor extends TrcMotor
     private double calculateVoltage(double batteryVoltage)
     {
         double fullVoltage = batteryNominalVoltage != null? batteryNominalVoltage: batteryVoltage;
-        // PID control calculates volts with voltage compensation, power without (see setPidOutputInVolts).
-        double outputToVoltage = batteryNominalVoltage != null && pidOutputInVolts? 1.0: fullVoltage;
+        // Converts the output of PID and FeedForward to volts (see setPidOutputInVolts).
+        double pidToVoltage = batteryNominalVoltage != null && pidOutputInVolts? 1.0: fullVoltage;
+        double ffToVoltage = pidOutputInVolts? pidToVoltage: 1.0;
         double maxVoltage = batteryVoltage;
         double voltage = 0.0;
 
@@ -242,9 +243,10 @@ public class TrcSimMotor extends TrcMotor
                 }
                 double velocity = mechanism.getMotorVelocity();
                 double acceleration = (velocity - prevVelocity)/TrcSimulator.STEP_TIME;
-                voltage = calculateOutput(
-                    velocityGains, targetVelocity - velocity, targetAcceleration - acceleration, targetVelocity,
-                    targetAcceleration)*outputToVoltage;
+                voltage =
+                    calculatePid(velocityGains, targetVelocity - velocity, targetAcceleration - acceleration)*
+                    pidToVoltage +
+                    calculateFeedForward(velocityGains, targetVelocity, targetAcceleration)*ffToVoltage;
                 break;
 
             case Position:
@@ -259,10 +261,11 @@ public class TrcSimMotor extends TrcMotor
                     accelerationSetPoint = motionProfile.getAcceleration(profileTime);
                 }
                 maxVoltage = positionPowerLimit*batteryVoltage;
-                voltage = calculateOutput(
-                    positionGains, positionSetPoint - getSensorPosition(),
-                    velocitySetPoint - mechanism.getMotorVelocity(), velocitySetPoint, accelerationSetPoint)*
-                    outputToVoltage;
+                voltage =
+                    calculatePid(
+                        positionGains, positionSetPoint - getSensorPosition(),
+                        velocitySetPoint - mechanism.getMotorVelocity())*pidToVoltage +
+                    calculateFeedForward(positionGains, velocitySetPoint, accelerationSetPoint)*ffToVoltage;
                 break;
 
             case Current:
@@ -279,17 +282,14 @@ public class TrcSimMotor extends TrcMotor
     }   //calculateVoltage
 
     /**
-     * This method calculates the output of PID control with FeedForward.
+     * This method calculates the output of PID control without FeedForward.
      *
-     * @param gains specifies the PID and FeedForward coefficients.
+     * @param gains specifies the PID coefficients.
      * @param error specifies the error of the controlled value.
      * @param errorRate specifies the rate of change of the error.
-     * @param velocitySetPoint specifies the velocity set point for FeedForward.
-     * @param accelerationSetPoint specifies the acceleration set point for FeedForward.
      * @return output in volts or as motor power, whatever the coefficients are for.
      */
-    private double calculateOutput(
-        Gains gains, double error, double errorRate, double velocitySetPoint, double accelerationSetPoint)
+    private double calculatePid(Gains gains, double error, double errorRate)
     {
         if (gains.pid.iZone > 0.0 && Math.abs(error) > gains.pid.iZone)
         {
@@ -301,10 +301,22 @@ public class TrcSimMotor extends TrcMotor
             integral += error*TrcSimulator.STEP_TIME;
         }
 
-        return gains.pid.kP*error + gains.pid.kI*integral + gains.pid.kD*errorRate +
-               gains.ff.kS*Math.signum(velocitySetPoint) + gains.ff.kV*velocitySetPoint +
+        return gains.pid.kP*error + gains.pid.kI*integral + gains.pid.kD*errorRate;
+    }   //calculatePid
+
+    /**
+     * This method calculates the FeedForward.
+     *
+     * @param gains specifies the FeedForward coefficients.
+     * @param velocitySetPoint specifies the velocity set point.
+     * @param accelerationSetPoint specifies the acceleration set point.
+     * @return output in volts or as motor power, whatever the coefficients are for.
+     */
+    private double calculateFeedForward(Gains gains, double velocitySetPoint, double accelerationSetPoint)
+    {
+        return gains.ff.kS*Math.signum(velocitySetPoint) + gains.ff.kV*velocitySetPoint +
                gains.ff.kA*accelerationSetPoint + requestFeedForward;
-    }   //calculateOutput
+    }   //calculateFeedForward
 
     /**
      * This method limits how fast the motor voltage changes.
