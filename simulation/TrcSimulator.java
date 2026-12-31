@@ -63,6 +63,7 @@ public class TrcSimulator
     private static final HashMap<String, TrcSimMechanism> mechanisms = new HashMap<>();
     private static TrcSimDriveBase driveBase = null;
     private static volatile boolean hardwareSimulated = false;
+    private static volatile boolean logsEnabled = true;
     private static BooleanSupplier robotEnabled = null;
     private static DoubleConsumer batteryVoltageConsumer = null;
     private static double batteryVoltage = BATTERY_VOLTAGE;
@@ -103,6 +104,27 @@ public class TrcSimulator
     {
         hardwareSimulated = simulated;
     }   //setHardwareSimulated
+
+    /**
+     * This method enables or disables the logs of the simulated robot, whatever the robot code asks for. A program that
+     * runs many autonomous modes per second turns them off, because the name of a log only has the time in seconds.
+     *
+     * @param enabled specifies true to write the logs that the robot code asks for (default), false to write none.
+     */
+    public static void setLogsEnabled(boolean enabled)
+    {
+        logsEnabled = enabled;
+    }   //setLogsEnabled
+
+    /**
+     * This method checks if the robot may write logs.
+     *
+     * @return true if it may, false otherwise.
+     */
+    public static boolean isLogsEnabled()
+    {
+        return logsEnabled;
+    }   //isLogsEnabled
 
     /**
      * This method checks if the platform library creates simulated hardware.

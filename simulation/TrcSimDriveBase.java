@@ -37,6 +37,8 @@ import trclib.pathdrive.TrcPose2d;
  */
 public abstract class TrcSimDriveBase
 {
+    private static final int GYRO_REPORT_PERIOD = 10;   //in steps of the simulation, as for Phoenix 6
+
     private final TrcSimMechanism[] driveMechanisms;
     // The states are guarded by TrcSimulator.simLock.
     private final double[] prevDrivePositions;
@@ -46,6 +48,9 @@ public abstract class TrcSimDriveBase
     // The heading of a Pose2d is limited to one turn.
     private double heading = 0.0;       //in degrees
     private double turnRate = 0.0;      //in degrees per second
+    // What the gyro last reported. It must be as old as the readings of the wheels, or the odometry drifts in turns.
+    private double reportedHeading = 0.0;
+    private double reportedTurnRate = 0.0;
 
     /**
      * Constructor: Creates an instance of the object.
@@ -102,7 +107,8 @@ public abstract class TrcSimDriveBase
     }   //getPose
 
     /**
-     * This method returns how much the robot has turned since it was created. Moving it by hand doesn't change it.
+     * This method returns how much the robot has turned since it was created, as last reported by its gyro. Moving it
+     * by hand doesn't change it.
      *
      * @return heading in degrees, counter-clockwise positive, not limited to one turn.
      */
@@ -111,12 +117,12 @@ public abstract class TrcSimDriveBase
         synchronized (TrcSimulator.simLock)
         {
             TrcSimulator.update();
-            return heading;
+            return reportedHeading;
         }
     }   //getHeading
 
     /**
-     * This method returns how fast the robot turns.
+     * This method returns how fast the robot turns, as last reported by its gyro.
      *
      * @return turn rate in degrees per second, counter-clockwise positive.
      */
@@ -125,7 +131,7 @@ public abstract class TrcSimDriveBase
         synchronized (TrcSimulator.simLock)
         {
             TrcSimulator.update();
-            return turnRate;
+            return reportedTurnRate;
         }
     }   //getTurnRate
 
@@ -147,6 +153,11 @@ public abstract class TrcSimDriveBase
         pose = pose.plus(movement.exp());
         heading += turn;
         turnRate = turn/dt;
+        if (TrcSimMotor.isReportStep(GYRO_REPORT_PERIOD))
+        {
+            reportedHeading = heading;
+            reportedTurnRate = turnRate;
+        }
     }   //step
 
 }   //class TrcSimDriveBase

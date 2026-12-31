@@ -23,6 +23,11 @@
 
 package trclib.simulation;
 
+import java.util.Arrays;
+import java.util.Random;
+
+import org.wpilib.math.system.DCMotor;
+
 import trclib.controller.TrcPidController;
 import trclib.controller.TrcTrapezoidProfile;
 import trclib.dataprocessor.TrcUtil;
@@ -43,9 +48,44 @@ import trclib.motor.TrcMotor;
  * match the way the motor is mounted. So a positive power always moves the mechanism in its positive direction. It
  * can't find a wrong inversion. The reverse limit switch is at the lower hard stop of the mechanism and the forward
  * limit switch at the upper one.
+ * <p>
+ * It also has what the firmware of the two smart motor controllers adds (see ControllerType): the current limits of
+ * their factory defaults, how their current limits work, the delay of a command and the age of a reading.
+ * <p>
+ * The simulated firmware of a vendor can take the place of the motor controller (see setVoltageSource). FrcSimSparkMax
+ * does that for a SPARK MAX, so use that one if the robot has it.
+ * <p>
+ * The simulation does not represent these:
+ * - The filter of the velocity that a SPARK MAX measures: it has the 7 msec of the simulated firmware of REV. A real
+ *   one reacts later, so don't tune its velocity control here.
+ * - MAXMotion of a SPARK MAX plans its profile again if the motor is too far off.
+ * - When the current limit of a TalonFX acts again after a pause, the current is up to 10% higher for about 100 msec.
+ * - Talon SRX and PWM motor controllers: they behave like a SPARK MAX here, its current limits, delays and PID units
+ *   included.
  */
 public class TrcSimMotor extends TrcMotor
 {
+    /**
+     * This interface is for the simulated firmware of a vendor.
+     */
+    @FunctionalInterface
+    public interface VoltageSource
+    {
+        /**
+         * This method is called in every step of the simulation, also while the robot is disabled.
+         *
+         * @param batteryVoltage specifies the battery voltage in volts.
+         * @param position specifies the reading of the position sensor in rotations.
+         * @param velocity specifies the velocity of the motor in rotations per second.
+         * @param atRevLimit specifies true if the mechanism is at its lower hard stop.
+         * @param atFwdLimit specifies true if the mechanism is at its upper hard stop.
+         * @return voltage in volts that the firmware applies to the motor.
+         */
+        double step(
+            double batteryVoltage, double position, double velocity, boolean atRevLimit, boolean atFwdLimit);
+
+    }   //interface VoltageSource
+
     private enum RequestType
     {
         None,
@@ -56,6 +96,47 @@ public class TrcSimMotor extends TrcMotor
     }   //enum RequestType
 
     /**
+     * This enum contains how the firmware of a motor controller behaves. The current limits are the factory defaults of
+     * Phoenix 6 and REVLib. The times were measured with the simulated firmware of the vendors, in steps of 1 msec.
+     */
+    private enum ControllerType
+    {
+        TalonFx(120.0, 70.0, 40.0, 1.0, 2, 10, 48, 10, 2, 0),
+        // It has no limit for the battery current: its smart current limit is for the motor current.
+        SparkMax(80.0, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, 0.0, 1, 1, 1, 20, 2, 7);
+
+        final double statorCurrentLimit;        //in amperes
+        final double supplyCurrentLimit;        //in amperes
+        final double supplyCurrentLowerLimit;   //in amperes
+        final double supplyCurrentLowerTime;    //in seconds
+        final int commandDelay;                 //in steps
+        // A command with another value than the last one of the same type waits for the next of these frames.
+        final int commandPeriod;                //in steps
+        final int enableDelay;                  //in steps
+        final int reportPeriod;                 //in steps
+        final int reportDelay;                  //in steps
+        // The filter of the velocity makes it this much older, also for the control in the motor controller.
+        final int velocityDelay;                //in steps
+
+        ControllerType(
+            double statorCurrentLimit, double supplyCurrentLimit, double supplyCurrentLowerLimit,
+            double supplyCurrentLowerTime, int commandDelay, int commandPeriod, int enableDelay, int reportPeriod,
+            int reportDelay, int velocityDelay)
+        {
+            this.statorCurrentLimit = statorCurrentLimit;
+            this.supplyCurrentLimit = supplyCurrentLimit;
+            this.supplyCurrentLowerLimit = supplyCurrentLowerLimit;
+            this.supplyCurrentLowerTime = supplyCurrentLowerTime;
+            this.commandDelay = commandDelay;
+            this.commandPeriod = commandPeriod;
+            this.enableDelay = enableDelay;
+            this.reportPeriod = reportPeriod;
+            this.reportDelay = reportDelay;
+            this.velocityDelay = velocityDelay;
+        }   //ControllerType
+    }   //enum ControllerType
+
+    /**
      * This class contains the PID and FeedForward coefficients of a control mode.
      */
     private static class Gains
@@ -64,6 +145,27 @@ public class TrcSimMotor extends TrcMotor
         final TrcPidController.FFCoefficients ff = new TrcPidController.FFCoefficients(0.0, 0.0, 0.0);
     }   //class Gains
 
+    // The current limits of a TalonFX start at this part of the limit and rise to the final part while they act. With
+    // those of a SPARK MAX, the current approaches the limit with a time constant. Measured with the simulated firmware
+    // of the vendors.
+    private static final double TALON_START_LIMIT = 0.778;
+    private static final double TALON_FINAL_LIMIT = 0.975;
+    private static final int TALON_LIMIT_HOLD = 12;         //in steps
+    private static final int TALON_LIMIT_RISE = 90;         //in steps
+    private static final double SPARK_LIMIT_TIME = 10.0;    //in steps
+    private static final double SPARK_LIMIT_RELEASE = 0.9;
+    // Motion Magic and MAXMotion change their set points this often.
+    private static final int PROFILE_PERIOD = 10;           //in steps
+    // More than the longest delay of a reading.
+    private static final int HISTORY_SIZE = 16;             //in steps
+
+    // Timing variation of all motors, guarded by TrcSimulator.simLock (see setTimingVariation).
+    private static Random timingRandom = null;
+    private static int maxExtraDelay = 0;
+    private static long reportPhase = 0;
+    // Steps of the simulation. All motors run every step, so they all have the same number.
+    private static long numSteps = 0;
+
     private final Gains velocityGains = new Gains();
     private final Gains positionGains = new Gains();
     private final Gains currentGains = new Gains();
@@ -71,20 +173,22 @@ public class TrcSimMotor extends TrcMotor
     private final TrcSimMechanism mechanism;
     // The motor this motor follows, null if none.
     private TrcSimMotor leader = null;
+    // Replaces the motor controller, null if none.
+    private VoltageSource voltageSource = null;
     // Motor position in rotations where the position sensor reads 0.
     private double sensorZeroPosition;
     // Configurations.
     private Double batteryNominalVoltage = null;
-    private boolean pidOutputInVolts = true;
+    private ControllerType controllerType = ControllerType.TalonFx;
     private boolean brakeModeEnabled = false;
     private boolean motorInverted = false;
     private boolean positionSensorInverted = false;
     private double openLoopRampTime = 0.0;
     private double closeLoopRampTime = 0.0;
-    private double statorCurrentLimit = Double.POSITIVE_INFINITY;
-    private double supplyCurrentLimit = Double.POSITIVE_INFINITY;
-    private double supplyCurrentThreshold = Double.POSITIVE_INFINITY;
-    private double supplyCurrentThresholdTime = 0.0;
+    private double statorCurrentLimit;
+    private double supplyCurrentLimit;
+    private double supplyCurrentLowerLimit;
+    private double supplyCurrentLowerTime;
     private boolean revLimitSwitchEnabled = false;
     private boolean fwdLimitSwitchEnabled = false;
     private Double revSoftLimit = null;
@@ -98,14 +202,37 @@ public class TrcSimMotor extends TrcMotor
     private double requestVelocity = 0.0;
     private double requestFeedForward = 0.0;
     private double positionPowerLimit = 1.0;
+    // A request on its way to the motor controller, None if there is none.
+    private RequestType pendingType = RequestType.None;
+    private double pendingValue = 0.0;
+    private double pendingVelocity = 0.0;
+    private double pendingAcceleration = 0.0;
+    private double pendingFeedForward = 0.0;
+    private double pendingPowerLimit = 1.0;
+    private int pendingSteps = 0;
+    // The last report of the motor controller, in rotations of the motor and rotations per second.
+    private double reportedPosition;
+    private double reportedVelocity;
+    // Position and velocity of the last steps, in rotations of the motor and rotations per second.
+    private final double[] positionHistory = new double[HISTORY_SIZE];
+    private final double[] velocityHistory = new double[HISTORY_SIZE];
+    private long motorSteps;
+    private int enabledSteps = 0;
     // States of the control loop.
     private double profileTime = 0.0;
+    private int profileSteps = 0;
     private double profiledVelocity = 0.0;
     private double integral = 0.0;
     private double prevVelocity = 0.0;
+    private double prevPositionError = 0.0;
     private boolean outputSaturated = false;
     private double overCurrentTime = 0.0;
-    private boolean supplyCurrentLimited = false;
+    private boolean supplyCurrentLowered = false;
+    private double rampVoltage = 0.0;
+    // Steps in which a current limit of a TalonFX has acted since the start of the program.
+    private int limitSteps = 0;
+    // Motor current that the limit of a SPARK MAX allows in amperes while it acts, null if it doesn't.
+    private Double allowedCurrent = null;
     private double motorPower = 0.0;
 
     /**
@@ -129,6 +256,10 @@ public class TrcSimMotor extends TrcMotor
             }
             this.mechanism.addMotor();
             sensorZeroPosition = this.mechanism.getMotorPosition();
+            motorSteps = numSteps;
+            setDefaultCurrentLimits();
+            Arrays.fill(positionHistory, sensorZeroPosition);
+            report();
             TrcSimulator.addMotor(this);
         }
     }   //TrcSimMotor
@@ -159,9 +290,22 @@ public class TrcSimMotor extends TrcMotor
     }   //getMechanism
 
     /**
+     * This method returns the motor that moves the mechanism. The caller must hold TrcSimulator.simLock.
+     *
+     * @return motor, the one this motor follows if it follows one.
+     */
+    private TrcSimMotor getSource()
+    {
+        return leader != null? leader.getSource(): this;
+    }   //getSource
+
+    /**
      * This method sets the output unit of the PID and FeedForward coefficients. The default is as for a TalonFX: volts
      * with voltage compensation, motor power without it. A SPARK MAX is different: its PID coefficients are always for
      * motor power and its FeedForward coefficients (kF too) always for volts.
+     * <p>
+     * The unit tells which motor controller it is, so this also selects the rest of its behavior and sets the current
+     * limits to the factory defaults of that motor controller. Call it before setting a current limit.
      *
      * @param inVolts specifies true if the units are as for a TalonFX, false if they are as for a SPARK MAX.
      */
@@ -170,9 +314,85 @@ public class TrcSimMotor extends TrcMotor
         synchronized (TrcSimulator.simLock)
         {
             TrcSimulator.update();
-            pidOutputInVolts = inVolts;
+            controllerType = inVolts? ControllerType.TalonFx: ControllerType.SparkMax;
+            setDefaultCurrentLimits();
         }
     }   //setPidOutputInVolts
+
+    /**
+     * This method replaces the motor controller by the simulated firmware of a vendor. Only the current limit, the
+     * brake mode, the motor to follow and a reset of the position sensor still have to be set here. All other methods
+     * that configure or move this motor do nothing.
+     *
+     * @param voltageSource specifies the firmware.
+     */
+    public void setVoltageSource(VoltageSource voltageSource)
+    {
+        synchronized (TrcSimulator.simLock)
+        {
+            TrcSimulator.update();
+            this.voltageSource = voltageSource;
+        }
+    }   //setVoltageSource
+
+    /**
+     * This method returns the data of the motor with the same resistance and back EMF as the simulated one, for the
+     * simulated firmware of a vendor.
+     *
+     * @return data of the motor.
+     */
+    public DCMotor getMotorModel()
+    {
+        synchronized (TrcSimulator.simLock)
+        {
+            double position = mechanism.getPosition(), velocity = mechanism.getVelocity();
+
+            // The mechanism only tells its back EMF, so spin it for a moment.
+            mechanism.setState(position, 1.0);
+            // In radians per second. The simulated motor has no free current, friction belongs to the mechanism.
+            double freeSpeed =
+                2.0*Math.PI*mechanism.getMotorVelocity()/mechanism.getBackEmf()*TrcUtil.BATTERY_NOMINAL_VOLTAGE;
+            double stallCurrent = TrcUtil.BATTERY_NOMINAL_VOLTAGE/mechanism.getMotorResistance();
+            double stallTorque = TrcUtil.BATTERY_NOMINAL_VOLTAGE*stallCurrent/freeSpeed;
+            mechanism.setState(position, velocity);
+
+            return new DCMotor(TrcUtil.BATTERY_NOMINAL_VOLTAGE, stallTorque, stallCurrent, 0.0, freeSpeed, 1);
+        }
+    }   //getMotorModel
+
+    /**
+     * This method varies the timing of all simulated motors without a vendor firmware, to find out if something only
+     * works with perfect timing.
+     * On a real robot, the motor controllers don't report in step with the robot code, and the loops of the robot code
+     * are sometimes a little late. The same seed gives the same variation.
+     *
+     * @param seed specifies the seed of the variation, null for perfect timing.
+     * @param maxDelay specifies the longest time that a command is late in seconds.
+     */
+    public static void setTimingVariation(Long seed, double maxDelay)
+    {
+        synchronized (TrcSimulator.simLock)
+        {
+            TrcSimulator.update();
+            timingRandom = seed != null? new Random(seed): null;
+            maxExtraDelay = (int) Math.round(maxDelay/TrcSimulator.STEP_TIME);
+            // Starting at the present step makes the timing the same, no matter how long the simulation has run.
+            reportPhase =
+                (timingRandom != null? timingRandom.nextInt(ControllerType.SparkMax.reportPeriod): 0) - numSteps;
+        }
+    }   //setTimingVariation
+
+    /**
+     * This method checks if the CAN devices of the given report period report in the present step. The caller must hold
+     * TrcSimulator.simLock.
+     *
+     * @param reportPeriod specifies the time between two reports in steps.
+     * @return true if they report, false otherwise.
+     */
+    static boolean isReportStep(int reportPeriod)
+    {
+        return (numSteps + reportPhase)%reportPeriod == 0;
+    }   //isReportStep
 
     //
     // Motor controller simulation. The caller must hold TrcSimulator.simLock.
@@ -187,26 +407,109 @@ public class TrcSimMotor extends TrcMotor
      */
     double step(double batteryVoltage, boolean enabled)
     {
+        motorSteps++;
+        numSteps = Math.max(numSteps, motorSteps);
+
+        if (pendingType != RequestType.None && --pendingSteps <= 0)
+        {
+            positionPowerLimit = pendingPowerLimit;
+            setRequest(pendingType, pendingValue, pendingVelocity, pendingAcceleration, pendingFeedForward);
+            pendingType = RequestType.None;
+        }
+        enabledSteps = enabled? enabledSteps + 1: 0;
+
+        double voltage = 0.0;
+        if (voltageSource != null)
+        {
+            TrcSimMechanism source = getMechanism();
+            voltage = voltageSource.step(
+                batteryVoltage, source.getMotorPosition() - sensorZeroPosition, source.getMotorVelocity(),
+                source.isAtLowerLimit(), source.isAtUpperLimit());
+        }
+
         // The motor this one follows moves the mechanism.
         if (leader != null) return 0.0;
 
-        double voltage = 0.0;
-        if (enabled && requestType != RequestType.None)
+        if (voltageSource != null)
+        {
+            // The firmware has done all of the following.
+        }
+        else if (enabledSteps >= controllerType.enableDelay && requestType != RequestType.None)
         {
             voltage = limitRamp(calculateVoltage(batteryVoltage), batteryVoltage);
-            voltage = limitSupplyCurrent(limitTravel(voltage), batteryVoltage);
+            rampVoltage = voltage;
+            voltage = limitCurrent(limitTravel(voltage), batteryVoltage);
         }
         else
         {
             resetControlLoop();
+            rampVoltage = 0.0;
+            allowedCurrent = null;
         }
 
-        prevVelocity = mechanism.getMotorVelocity();
+        prevVelocity = getMeasuredVelocity();
         mechanism.step(voltage, voltage == 0.0 && !brakeModeEnabled, statorCurrentLimit, TrcSimulator.STEP_TIME);
+        if (Math.abs(mechanism.getMotorCurrent()) >= statorCurrentLimit)
+        {
+            // The motor controller limits the motor current by changing the voltage.
+            voltage = TrcUtil.clipRange(
+                mechanism.getBackEmf() + mechanism.getMotorCurrent()*mechanism.getMotorResistance(), batteryVoltage);
+        }
         motorPower = batteryVoltage > 0.0? voltage/batteryVoltage: 0.0;
+
+        positionHistory[getHistoryIndex(0)] = mechanism.getMotorPosition();
+        velocityHistory[getHistoryIndex(0)] = mechanism.getMotorVelocity();
+        if (isReportStep(controllerType.reportPeriod))
+        {
+            report();
+        }
 
         return mechanism.getNumMotors()*mechanism.getMotorCurrent()*motorPower;
     }   //step
+
+    /**
+     * This method sets the current limits to the factory defaults of the motor controller.
+     */
+    private void setDefaultCurrentLimits()
+    {
+        statorCurrentLimit = controllerType.statorCurrentLimit;
+        supplyCurrentLimit = controllerType.supplyCurrentLimit;
+        supplyCurrentLowerLimit = controllerType.supplyCurrentLowerLimit;
+        supplyCurrentLowerTime = controllerType.supplyCurrentLowerTime;
+        overCurrentTime = 0.0;
+        supplyCurrentLowered = false;
+    }   //setDefaultCurrentLimits
+
+    /**
+     * This method sends a report: the robot code reads its position and velocity until the next one.
+     */
+    private void report()
+    {
+        reportedPosition = positionHistory[getHistoryIndex(controllerType.reportDelay)];
+        reportedVelocity = velocityHistory[getHistoryIndex(controllerType.reportDelay + controllerType.velocityDelay)];
+    }   //report
+
+    /**
+     * This method returns where the position and velocity of an earlier step are.
+     *
+     * @param age specifies how many steps ago, less than HISTORY_SIZE.
+     * @return index of the history arrays.
+     */
+    private int getHistoryIndex(int age)
+    {
+        return Math.floorMod(motorSteps - age, HISTORY_SIZE);
+    }   //getHistoryIndex
+
+    /**
+     * This method returns the velocity that the motor controller measures.
+     *
+     * @return velocity in rotations per second.
+     */
+    private double getMeasuredVelocity()
+    {
+        return controllerType.velocityDelay == 0?
+            mechanism.getMotorVelocity(): velocityHistory[getHistoryIndex(controllerType.velocityDelay)];
+    }   //getMeasuredVelocity
 
     /**
      * This method calculates the motor voltage for the last request.
@@ -218,8 +521,9 @@ public class TrcSimMotor extends TrcMotor
     {
         double fullVoltage = batteryNominalVoltage != null? batteryNominalVoltage: batteryVoltage;
         // Converts the output of PID and FeedForward to volts (see setPidOutputInVolts).
-        double pidToVoltage = batteryNominalVoltage != null && pidOutputInVolts? 1.0: fullVoltage;
-        double ffToVoltage = pidOutputInVolts? pidToVoltage: 1.0;
+        boolean inVolts = controllerType == ControllerType.TalonFx;
+        double pidToVoltage = batteryNominalVoltage != null && inVolts? 1.0: fullVoltage;
+        double ffToVoltage = inVolts? pidToVoltage: 1.0;
         double maxVoltage = batteryVoltage;
         double voltage = 0.0;
 
@@ -235,13 +539,17 @@ public class TrcSimMotor extends TrcMotor
                 if (motionProfile != null && profiledVelocity != requestValue)
                 {
                     // Approach the target velocity at the acceleration of the motion profile.
-                    double maxChange = profileAcceleration*TrcSimulator.STEP_TIME;
-                    double change = TrcUtil.clipRange(requestValue - profiledVelocity, maxChange);
-                    profiledVelocity += change;
+                    targetAcceleration = Math.copySign(profileAcceleration, requestValue - profiledVelocity);
+                    if (++profileSteps >= PROFILE_PERIOD)
+                    {
+                        profileSteps = 0;
+                        profiledVelocity += TrcUtil.clipRange(
+                            requestValue - profiledVelocity,
+                            profileAcceleration*PROFILE_PERIOD*TrcSimulator.STEP_TIME);
+                    }
                     targetVelocity = profiledVelocity;
-                    targetAcceleration = change/TrcSimulator.STEP_TIME;
                 }
-                double velocity = mechanism.getMotorVelocity();
+                double velocity = getMeasuredVelocity();
                 double acceleration = (velocity - prevVelocity)/TrcSimulator.STEP_TIME;
                 voltage =
                     calculatePid(velocityGains, targetVelocity - velocity, targetAcceleration - acceleration)*
@@ -255,16 +563,25 @@ public class TrcSimMotor extends TrcMotor
                 double accelerationSetPoint = 0.0;
                 if (motionProfile != null)
                 {
-                    profileTime += TrcSimulator.STEP_TIME;
+                    if (++profileSteps >= PROFILE_PERIOD)
+                    {
+                        profileSteps = 0;
+                        profileTime += PROFILE_PERIOD*TrcSimulator.STEP_TIME;
+                    }
                     positionSetPoint = motionProfile.getPosition(profileTime);
                     velocitySetPoint = motionProfile.getVelocity(profileTime);
                     accelerationSetPoint = motionProfile.getAcceleration(profileTime);
                 }
                 maxVoltage = positionPowerLimit*batteryVoltage;
+                double positionError = positionSetPoint - getSensorPosition();
+                // A SPARK MAX uses the change of the error, so a new target gives kD a kick.
+                double errorRate =
+                    controllerType == ControllerType.SparkMax?
+                        (positionError - prevPositionError)/TrcSimulator.STEP_TIME:
+                        velocitySetPoint - mechanism.getMotorVelocity();
+                prevPositionError = positionError;
                 voltage =
-                    calculatePid(
-                        positionGains, positionSetPoint - getSensorPosition(),
-                        velocitySetPoint - mechanism.getMotorVelocity())*pidToVoltage +
+                    calculatePid(positionGains, positionError, errorRate)*pidToVoltage +
                     calculateFeedForward(positionGains, velocitySetPoint, accelerationSetPoint)*ffToVoltage;
                 break;
 
@@ -329,11 +646,12 @@ public class TrcSimMotor extends TrcMotor
     {
         double rampTime = requestType == RequestType.Power? openLoopRampTime: closeLoopRampTime;
 
-        if (rampTime > 0.0)
+        // FrcCANPhoenix6Controller only sets the ramps for duty cycle, but voltage compensation uses voltage control.
+        boolean rampIgnored = controllerType == ControllerType.TalonFx && batteryNominalVoltage != null;
+        if (rampTime > 0.0 && !rampIgnored)
         {
-            double prevVoltage = motorPower*batteryVoltage;
-            voltage = prevVoltage +
-                      TrcUtil.clipRange(voltage - prevVoltage, batteryVoltage*TrcSimulator.STEP_TIME/rampTime);
+            voltage = rampVoltage +
+                      TrcUtil.clipRange(voltage - rampVoltage, batteryVoltage*TrcSimulator.STEP_TIME/rampTime);
         }
 
         return voltage;
@@ -357,47 +675,107 @@ public class TrcSimMotor extends TrcMotor
     }   //limitTravel
 
     /**
-     * This method reduces the motor voltage if the motor would draw more current from the battery than its limit.
+     * This method reduces the motor voltage if the motor would draw more current than its limits.
      *
      * @param voltage specifies the motor voltage in volts.
      * @param batteryVoltage specifies the battery voltage in volts.
      * @return limited motor voltage in volts.
      */
-    private double limitSupplyCurrent(double voltage, double batteryVoltage)
+    private double limitCurrent(double voltage, double batteryVoltage)
     {
-        if (supplyCurrentLimit != Double.POSITIVE_INFINITY && batteryVoltage > 0.0)
-        {
-            double resistance = mechanism.getMotorResistance();
-            double backEmf = mechanism.getBackEmf();
-            double motorCurrent = TrcUtil.clipRange((voltage - backEmf)/resistance, statorCurrentLimit);
-            double supplyCurrent = motorCurrent*voltage/batteryVoltage;
+        return batteryVoltage <= 0.0? voltage:
+               controllerType == ControllerType.TalonFx?
+                   limitTalonCurrent(voltage, batteryVoltage): limitSparkCurrent(voltage);
+    }   //limitCurrent
 
-            if (supplyCurrent <= supplyCurrentLimit)
+    /**
+     * This method reduces the motor voltage like a TalonFX: when a limit acts for the first time, it cuts the current
+     * at once to a part of the limit, then lets it rise slowly. The next time, it goes on from there.
+     *
+     * @param voltage specifies the motor voltage in volts.
+     * @param batteryVoltage specifies the battery voltage in volts.
+     * @return limited motor voltage in volts.
+     */
+    private double limitTalonCurrent(double voltage, double batteryVoltage)
+    {
+        double resistance = mechanism.getMotorResistance();
+        double backEmf = mechanism.getBackEmf();
+        double motorCurrent = (voltage - backEmf)/resistance;
+        // A motor that brakes gives current back, or takes little of it.
+        boolean driving = motorCurrent*voltage > 0.0 && backEmf*voltage >= 0.0;
+        double limitedCurrent = TrcUtil.clipRange(motorCurrent, statorCurrentLimit);
+        double supplyCurrent =
+            driving? limitedCurrent*(backEmf + limitedCurrent*resistance)/batteryVoltage: 0.0;
+        double currentLimit = supplyCurrentLimit;
+
+        // The limit acts at once. If it had to act for too long, the lower limit replaces it until the motor needs less
+        // than that.
+        overCurrentTime = supplyCurrent > supplyCurrentLimit? overCurrentTime + TrcSimulator.STEP_TIME: 0.0;
+        supplyCurrentLowered =
+            supplyCurrent > supplyCurrentLowerLimit &&
+            (supplyCurrentLowered || supplyCurrentLowerTime > 0.0 && overCurrentTime >= supplyCurrentLowerTime);
+        if (supplyCurrentLowered)
+        {
+            currentLimit = Math.min(currentLimit, supplyCurrentLowerLimit);
+        }
+
+        double limitPart =
+            TALON_START_LIMIT + (TALON_FINAL_LIMIT - TALON_START_LIMIT)*
+            Math.max(limitSteps - TALON_LIMIT_HOLD, 0)/TALON_LIMIT_RISE;
+        if (Math.abs(motorCurrent) <= limitPart*statorCurrentLimit && supplyCurrent <= limitPart*currentLimit)
+        {
+            return voltage;
+        }
+
+        limitSteps = Math.min(limitSteps + 1, TALON_LIMIT_HOLD + TALON_LIMIT_RISE);
+        voltage = backEmf + TrcUtil.clipRange(motorCurrent, limitPart*statorCurrentLimit)*resistance;
+        if (driving)
+        {
+            // Solve supply limit = (v - emf)/resistance*v/batteryVoltage for the voltage v.
+            double emf = Math.abs(backEmf);
+            voltage = TrcUtil.clipRange(
+                voltage,
+                (emf + Math.sqrt(emf*emf + 4.0*limitPart*currentLimit*batteryVoltage*resistance))/2.0);
+        }
+
+        return voltage;
+    }   //limitTalonCurrent
+
+    /**
+     * This method reduces the motor voltage like a SPARK MAX: it lets the motor current approach the limit from what it
+     * was before.
+     *
+     * @param voltage specifies the motor voltage in volts.
+     * @return limited motor voltage in volts.
+     */
+    private double limitSparkCurrent(double voltage)
+    {
+        double resistance = mechanism.getMotorResistance();
+        double backEmf = mechanism.getBackEmf();
+        double motorCurrent = (voltage - backEmf)/resistance;
+
+        if (allowedCurrent == null && Math.abs(motorCurrent) > statorCurrentLimit)
+        {
+            // The current that already flows in this direction.
+            allowedCurrent = TrcUtil.clipRange(
+                mechanism.getMotorCurrent()*Math.signum(motorCurrent), 0.0, statorCurrentLimit);
+        }
+
+        if (allowedCurrent != null)
+        {
+            allowedCurrent += (statorCurrentLimit - allowedCurrent)/SPARK_LIMIT_TIME;
+            if (Math.abs(motorCurrent) <= Math.min(allowedCurrent, SPARK_LIMIT_RELEASE*statorCurrentLimit))
             {
-                overCurrentTime = 0.0;
-                supplyCurrentLimited = false;
+                allowedCurrent = null;
             }
             else
             {
-                if (supplyCurrent > supplyCurrentThreshold)
-                {
-                    overCurrentTime += TrcSimulator.STEP_TIME;
-                    supplyCurrentLimited |= overCurrentTime >= supplyCurrentThresholdTime;
-                }
-
-                if (supplyCurrentLimited)
-                {
-                    // Solve supplyCurrentLimit = (v - backEmf)/resistance*v/batteryVoltage for the voltage v.
-                    double emf = backEmf*Math.signum(voltage);
-                    double maxVoltage =
-                        (emf + Math.sqrt(emf*emf + 4.0*supplyCurrentLimit*batteryVoltage*resistance))/2.0;
-                    voltage = TrcUtil.clipRange(voltage, maxVoltage);
-                }
+                voltage = backEmf + TrcUtil.clipRange(motorCurrent, allowedCurrent)*resistance;
             }
         }
 
         return voltage;
-    }   //limitSupplyCurrent
+    }   //limitSparkCurrent
 
     /**
      * This method resets the states of the control loop, so a new request doesn't start with the ones of an old
@@ -407,7 +785,9 @@ public class TrcSimMotor extends TrcMotor
     {
         integral = 0.0;
         outputSaturated = false;
+        prevPositionError = 0.0;
         profiledVelocity = mechanism.getMotorVelocity();
+        profileSteps = 0;
         if (motionProfile != null && requestType == RequestType.Position)
         {
             startMotionProfile(getSensorPosition(), mechanism.getMotorVelocity());
@@ -424,6 +804,7 @@ public class TrcSimMotor extends TrcMotor
     {
         motionProfile.start(startPosition, startVelocity, requestValue);
         profileTime = 0.0;
+        profileSteps = 0;
     }   //startMotionProfile
 
     /**
@@ -437,7 +818,39 @@ public class TrcSimMotor extends TrcMotor
     }   //getSensorPosition
 
     /**
-     * This method saves a request from the robot code. The motor controller does it from the next step on.
+     * This method sends a request from the robot code to the motor controller, which gets it after a delay. A request
+     * of another type than the last one is sent at once, otherwise it waits for the next frame. A request that is still
+     * on its way is replaced, but the delay doesn't start again.
+     *
+     * @param type specifies the type of the request.
+     * @param value specifies the requested value.
+     * @param velocity specifies the velocity for a position request.
+     * @param acceleration specifies the acceleration for a velocity request.
+     * @param feedForward specifies the output to add to the PID control.
+     */
+    private void sendRequest(
+        RequestType type, double value, double velocity, double acceleration, double feedForward)
+    {
+        if (pendingType == RequestType.None)
+        {
+            pendingSteps =
+                controllerType.commandDelay + (timingRandom != null? timingRandom.nextInt(maxExtraDelay + 1): 0);
+            if (type == requestType)
+            {
+                // The motors send their frames at different times, the name gives each one its own.
+                pendingSteps += Math.floorMod(
+                    instanceName.hashCode() - numSteps - reportPhase, controllerType.commandPeriod);
+            }
+        }
+        pendingType = type;
+        pendingValue = value;
+        pendingVelocity = velocity;
+        pendingAcceleration = acceleration;
+        pendingFeedForward = feedForward;
+    }   //sendRequest
+
+    /**
+     * This method starts a request in the motor controller, from the present step on.
      *
      * @param type specifies the type of the request.
      * @param value specifies the requested value.
@@ -486,18 +899,14 @@ public class TrcSimMotor extends TrcMotor
             positionSensorInverted = false;
             openLoopRampTime = 0.0;
             closeLoopRampTime = 0.0;
-            statorCurrentLimit = Double.POSITIVE_INFINITY;
-            supplyCurrentLimit = Double.POSITIVE_INFINITY;
-            supplyCurrentThreshold = Double.POSITIVE_INFINITY;
-            supplyCurrentThresholdTime = 0.0;
-            supplyCurrentLimited = false;
-            overCurrentTime = 0.0;
+            setDefaultCurrentLimits();
             revLimitSwitchEnabled = false;
             fwdLimitSwitchEnabled = false;
             revSoftLimit = null;
             fwdSoftLimit = null;
             motionProfile = null;
             positionPowerLimit = 1.0;
+            pendingPowerLimit = 1.0;
             setPidCoefficients(velocityGains, new TrcPidController.PidCoefficients(0.0, 0.0, 0.0));
             setPidCoefficients(positionGains, new TrcPidController.PidCoefficients(0.0, 0.0, 0.0));
             setPidCoefficients(currentGains, new TrcPidController.PidCoefficients(0.0, 0.0, 0.0));
@@ -521,10 +930,11 @@ public class TrcSimMotor extends TrcMotor
     /**
      * This method sets the current limit of the motor.
      *
-     * @param currentLimit specifies the current limit (holding current) in amperes when feature is activated.
-     * @param triggerThresholdCurrent specifies threshold current in amperes to be exceeded before limiting occurs.
-     *        If this value is less than currentLimit, then currentLimit is used as the threshold.
-     * @param triggerThresholdTime specifies how long current must exceed threshold (seconds) before limiting occurs.
+     * @param currentLimit specifies the current limit in amperes: of the battery current for a TalonFX, of the motor
+     *        current for a SPARK MAX.
+     * @param triggerThresholdCurrent specifies the lower limit in amperes that replaces the current limit if the motor
+     *        needs more than that for too long. A SPARK MAX doesn't support this.
+     * @param triggerThresholdTime specifies how long that is in seconds, 0.0 to disable the lower limit.
      */
     @Override
     public void setCurrentLimit(double currentLimit, double triggerThresholdCurrent, double triggerThresholdTime)
@@ -532,9 +942,18 @@ public class TrcSimMotor extends TrcMotor
         synchronized (TrcSimulator.simLock)
         {
             TrcSimulator.update();
-            supplyCurrentLimit = Math.abs(currentLimit);
-            supplyCurrentThreshold = Math.max(triggerThresholdCurrent, supplyCurrentLimit);
-            supplyCurrentThresholdTime = triggerThresholdTime;
+            if (controllerType == ControllerType.SparkMax)
+            {
+                statorCurrentLimit = Math.abs(currentLimit);
+            }
+            else
+            {
+                supplyCurrentLimit = Math.abs(currentLimit);
+                supplyCurrentLowerLimit = Math.abs(triggerThresholdCurrent);
+                supplyCurrentLowerTime = triggerThresholdTime;
+                overCurrentTime = 0.0;
+                supplyCurrentLowered = false;
+            }
         }
     }   //setCurrentLimit
 
@@ -808,6 +1227,7 @@ public class TrcSimMotor extends TrcMotor
         synchronized (TrcSimulator.simLock)
         {
             TrcSimulator.update();
+            getSource().reportedPosition = getMechanism().getMotorPosition();
             sensorZeroPosition = getMechanism().getMotorPosition() - position;
         }
     }   //resetMotorPosition
@@ -851,7 +1271,7 @@ public class TrcSimMotor extends TrcMotor
         synchronized (TrcSimulator.simLock)
         {
             TrcSimulator.update();
-            setRequest(RequestType.Power, TrcUtil.clipRange(power), 0.0, 0.0, 0.0);
+            sendRequest(RequestType.Power, TrcUtil.clipRange(power), 0.0, 0.0, 0.0);
         }
     }   //setMotorPower
 
@@ -884,7 +1304,7 @@ public class TrcSimMotor extends TrcMotor
         synchronized (TrcSimulator.simLock)
         {
             TrcSimulator.update();
-            setRequest(RequestType.Velocity, velocity, 0.0, acceleration, feedForward);
+            sendRequest(RequestType.Velocity, velocity, 0.0, acceleration, feedForward);
         }
     }   //setMotorVelocity
 
@@ -899,7 +1319,7 @@ public class TrcSimMotor extends TrcMotor
         synchronized (TrcSimulator.simLock)
         {
             TrcSimulator.update();
-            return getMechanism().getMotorVelocity();
+            return getSource().reportedVelocity;
         }
     }   //getMotorVelocity
 
@@ -922,9 +1342,9 @@ public class TrcSimMotor extends TrcMotor
             TrcSimulator.update();
             if (powerLimit != null)
             {
-                positionPowerLimit = Math.min(Math.abs(powerLimit), 1.0);
+                pendingPowerLimit = Math.min(Math.abs(powerLimit), 1.0);
             }
-            setRequest(RequestType.Position, position, velocity, 0.0, feedForward);
+            sendRequest(RequestType.Position, position, velocity, 0.0, feedForward);
         }
     }   //setMotorPosition
 
@@ -939,7 +1359,7 @@ public class TrcSimMotor extends TrcMotor
         synchronized (TrcSimulator.simLock)
         {
             TrcSimulator.update();
-            return getMechanism().getMotorPosition() - sensorZeroPosition;
+            return getSource().reportedPosition - sensorZeroPosition;
         }
     }   //getMotorPosition
 
@@ -955,7 +1375,7 @@ public class TrcSimMotor extends TrcMotor
         synchronized (TrcSimulator.simLock)
         {
             TrcSimulator.update();
-            setRequest(RequestType.Current, current, 0.0, 0.0, 0.0);
+            sendRequest(RequestType.Current, current, 0.0, 0.0, 0.0);
         }
     }   //setMotorCurrent
 
@@ -1208,7 +1628,7 @@ public class TrcSimMotor extends TrcMotor
         synchronized (TrcSimulator.simLock)
         {
             return batteryNominalVoltage == null? TrcUtil.BATTERY_NOMINAL_VOLTAGE:
-                   pidOutputInVolts? 1.0: batteryNominalVoltage;
+                   controllerType == ControllerType.TalonFx? 1.0: batteryNominalVoltage;
         }
     }   //getMotorPidOutputVolts
 
@@ -1223,7 +1643,7 @@ public class TrcSimMotor extends TrcMotor
     {
         synchronized (TrcSimulator.simLock)
         {
-            return pidOutputInVolts? getMotorPidOutputVolts(): (Double) 1.0;
+            return controllerType == ControllerType.TalonFx? getMotorPidOutputVolts(): (Double) 1.0;
         }
     }   //getMotorFFOutputVolts
 
@@ -1233,7 +1653,7 @@ public class TrcSimMotor extends TrcMotor
      * @param velocity specifies the cruise velocity in rotations per second.
      * @param acceleration specifies the acceleration in rotations per second squared.
      * @param jerk specifies the jerk, ignored: the profile is a trapezoid.
-     * @param tolerance specifies the allowed profile error, ignored.
+     * @param tolerance specifies the allowed profile error in rotations, ignored like in a TalonFX.
      */
     @Override
     public void enableNativeMotionProfile(double velocity, double acceleration, double jerk, double tolerance)

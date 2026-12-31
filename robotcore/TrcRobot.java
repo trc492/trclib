@@ -246,8 +246,8 @@ public abstract class TrcRobot extends OpModeRobot
          */
         public Params setLogsEnabled(boolean traceLogEnabled, boolean dataLogEnabled)
         {
-            this.traceLogEnabled = traceLogEnabled;
-            this.dataLogEnabled = dataLogEnabled;
+            this.traceLogEnabled = traceLogEnabled && TrcSimulator.isLogsEnabled();
+            this.dataLogEnabled = dataLogEnabled && TrcSimulator.isLogsEnabled();
             return this;
         }   //setLogsEnabled
 
