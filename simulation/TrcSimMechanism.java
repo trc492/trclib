@@ -58,6 +58,7 @@ public class TrcSimMechanism
     private int numMotors = 0;
     // The states are guarded by TrcSimulator.simLock.
     private double motorAngle = 0.0;        //in radians
+    private double startAngle = 0.0;        //in radians, when the first motor was connected
     private double motorVelocity = 0.0;     //in radians per second
     private double motorCurrent = 0.0;      //in amperes, of each motor
 
@@ -289,8 +290,25 @@ public class TrcSimMechanism
      */
     void addMotor()
     {
+        if (numMotors == 0)
+        {
+            startAngle = motorAngle;
+        }
         numMotors++;
     }   //addMotor
+
+    /**
+     * This method stops the mechanism and puts it back where it was when its motor was created. A mechanism without
+     * hard stops (e.g. a flywheel or a drive wheel) has no start position, so it is left alone.
+     */
+    void reset()
+    {
+        if (numMotors > 0 && (lowerLimit != null || upperLimit != null))
+        {
+            motorAngle = startAngle;
+            motorVelocity = 0.0;
+        }
+    }   //reset
 
     /**
      * This method returns the number of motors that drive this mechanism.

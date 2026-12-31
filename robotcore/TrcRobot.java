@@ -45,11 +45,11 @@ import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
 
 import trclib.drivebase.TrcDriveBase;
-import trclib.drivebase.TrcSwerveDrive;
 import trclib.driverio.TrcDashboard;
 import trclib.motor.TrcMotor;
 import trclib.pathdrive.TrcPose2d;
 import trclib.simulation.TrcSimDriveBase;
+import trclib.simulation.TrcSimRobotModel;
 import trclib.simulation.TrcSimulator;
 import trclib.subsystem.TrcSubsystem;
 import trclib.timer.TrcTimer;
@@ -66,8 +66,8 @@ import trclib.timer.TrcTimer;
  * tasks, stopMode, robotStopMode of the previous mode, then robotStartMode, startMode, START tasks of the new mode.
  * <p>
  * <b>Housekeeping.</b> The trace and data logs of each robot mode, the odometry start/stop, keeping the robot pose from
- * Autonomous for TeleOp, canceling and zero calibrating all subsystems, stopping the robot when communication is lost,
- * and converting field poses to the robot's alliance.
+ * Autonomous for TeleOp, canceling and zero calibrating all subsystems, and converting field poses to the robot's
+ * alliance.
  * <p>
  * <b>Alliance conversion.</b> Season code writes field positions once, in inches, for one alliance (RED by default, see
  * Params.setPoseAlliance), and converts them for the other one. It works in the field frame selected in TrcField: the
@@ -359,7 +359,6 @@ public abstract class TrcRobot extends OpModeRobot
     // Name for the log files of the current mode, null if no mode has started yet.
     private String modeLogName = null;
     private boolean zeroCalibrated = false;
-    private boolean commLossXModeActive = false;
 
     private static TrcRobot instance;
     private final Thread robotThread;
@@ -383,9 +382,6 @@ public abstract class TrcRobot extends OpModeRobot
     private RobotMode testMode = null;
     private RobotMode disabledMode = null;
     private boolean robotModesSet = false;
-    private TrcEvent commStatusEvent = null;
-    private TrcEvent.Callback commStatusEventCallback = null;
-    private boolean prevCommStatus = false;
 
     /**
      * Constructor: Creates an instance of the object. WPILib runs the loop at a fixed period that cannot be changed
@@ -640,48 +636,6 @@ public abstract class TrcRobot extends OpModeRobot
         }
     }   //sendWatchdogHeartBeat
 
-    /**
-     * This method returns the Comm Status.
-     *
-     * @return true if comm is still active, false if we lost comm.
-     */
-    public boolean getCommStatus()
-    {
-        // If there is a brownout, isSysActive also returns false but it doesn't mean we lost comm.
-        // We lost comm only if both isSysActive and isBrownedOut are false.
-        return RobotController.isSysActive() || RobotController.isBrownedOut();
-    }   //getCommStatus
-
-    /**
-     * This method enables/disables Comm Status monitoring. This is very useful for detecting comm lost or comm
-     * reconnect.
-     *
-     * @param callback specifies the callback handler to enable Comm Status monitoring, null to disable.
-     */
-    public void setCommStatusMonitorEnabled(TrcEvent.Callback callback)
-    {
-        if (callback != null)
-        {
-            commStatusEvent = new TrcEvent("CommStatus");
-            prevCommStatus = getCommStatus();
-        }
-        else
-        {
-            commStatusEvent = null;
-        }
-        this.commStatusEventCallback = callback;
-    }   //setCommStatusMonitorEnabled
-
-    /**
-     * This method returns the commStatusEvent object if Comm Status Monitor is enabled.
-     *
-     * @return commStatusEvent object, null if Comm Status Monitor is not enabled.
-     */
-    public TrcEvent getCommStatusEvent()
-    {
-        return commStatusEvent;
-    }   //getCommStatusEvent
-
     //
     // Overrides OpModeRobot methods. They are final because the TRC framework runs in them: the season code goes in
     // onStartMode, onStopMode, robotModePeriodic and the robot mode objects.
@@ -776,13 +730,15 @@ public abstract class TrcRobot extends OpModeRobot
 
     /**
      * This method is called by WPILib at the end of every loop when the program runs in simulation. It advances the
-     * simulated motors and publishes where the simulated robot really is, for a field view (e.g. in AdvantageScope).
+     * simulated motors and publishes where the simulated robot and its moving parts really are, for a field view (e.g.
+     * in AdvantageScope).
      * Override it to simulate more (e.g. sensors), and call super.simulationPeriodic first.
      */
     @Override
     public void simulationPeriodic()
     {
         TrcSimDriveBase simDriveBase = TrcSimulator.getDriveBase();
+        TrcSimRobotModel simRobotModel = TrcSimulator.getRobotModel();
 
         TrcSimulator.update();
         if (simDriveBase != null)
@@ -793,6 +749,11 @@ public abstract class TrcRobot extends OpModeRobot
                     .getStructTopic(SIM_POSE_TOPIC, Pose2d.struct).publish();
             }
             simPosePublisher.set(simDriveBase.getPose().toPose2d());
+        }
+
+        if (simRobotModel != null)
+        {
+            simRobotModel.publish();
         }
     }   //simulationPeriodic
 
@@ -936,8 +897,8 @@ public abstract class TrcRobot extends OpModeRobot
     }   //changeMode
 
     /**
-     * This method runs the part of the loop before the periodic method of the robot mode: loop timing, Comm Status
-     * Monitor, PRE_PERIODIC tasks, event callbacks and robotModePeriodic.
+     * This method runs the part of the loop before the periodic method of the robot mode: loop timing,
+     * PRE_PERIODIC tasks, event callbacks and robotModePeriodic.
      */
     private void beginLoop()
     {
@@ -959,21 +920,6 @@ public abstract class TrcRobot extends OpModeRobot
                 nextSlowLoopTime = currTime + SLOW_LOOP_INTERVAL;
             }
             slowLoopCounter++;
-        }
-        // Comm Status Monitor is enabled.
-        if (commStatusEventCallback != null)
-        {
-            boolean commStatus = getCommStatus();
-
-            if (prevCommStatus ^ commStatus)
-            {
-                globalTracer.traceInfo(
-                    moduleName,
-                    "***** CommStatus: Comm is " + (commStatus? "connected": "disconnected") + ". *****");
-                commStatusEvent.setCallback(commStatusEventCallback, commStatus);
-                commStatusEvent.signal();
-                prevCommStatus = commStatus;
-            }
         }
         //
         // PrePeriodic.
@@ -1225,13 +1171,9 @@ public abstract class TrcRobot extends OpModeRobot
                 TrcSubsystem.startDataLogTask();
             }
 
-            if (driveBase != null)
+            if (driveBase != null && !params.odometryInDisabled)
             {
-                setCommLossXModeEnabled(false);
-                if (!params.odometryInDisabled)
-                {
-                    startOdometry(runMode);
-                }
+                startOdometry(runMode);
             }
 
             // Autonomous zero calibrates after it has set the robot start position.
@@ -1426,68 +1368,6 @@ public abstract class TrcRobot extends OpModeRobot
         globalTracer.traceInfo(moduleName, "Turtle mode.");
         TrcSubsystem.resetStateAll();
     }   //turtle
-
-    /**
-     * This method enables stopping the robot when communication with the Driver Station is lost: it cancels all
-     * operations and turns the wheels of a swerve drive base into an X, so that another robot cannot easily push it
-     * while it is dead on the field (e.g. into a protected zone for penalties). The wheels only have to reach the X:
-     * the motors are turned off shortly after communication is lost.
-     */
-    protected void enableCommLossStop()
-    {
-        setCommStatusMonitorEnabled(this::commStatusCallback);
-    }   //enableCommLossStop
-
-    /**
-     * This method is called when communication with the Driver Station is lost or regained.
-     *
-     * @param context specifies true for comm connected, false for comm disconnected.
-     * @param canceled specifies true if the callback is canceled.
-     */
-    private void commStatusCallback(Object context, boolean canceled)
-    {
-        if (!canceled)
-        {
-            if ((Boolean) context)
-            {
-                setCommLossXModeEnabled(false);
-            }
-            else
-            {
-                // Cancel first, so nothing else is commanding the drive base.
-                cancelAll();
-                setCommLossXModeEnabled(true);
-            }
-        }
-    }   //commStatusCallback
-
-    /**
-     * This method puts a swerve drive base in X mode, or gives it back. In X mode, it owns the drive base so nothing
-     * else (e.g. TeleOp driving) can steer the wheels away from the X. It does nothing if the drive base is not swerve.
-     *
-     * @param enabled specifies true to enter X mode, false to leave it.
-     */
-    private void setCommLossXModeEnabled(boolean enabled)
-    {
-        if (driveBase instanceof TrcSwerveDrive && enabled != commLossXModeActive)
-        {
-            final String owner = moduleName + ".commLoss";
-
-            if (enabled)
-            {
-                // Take the drive base even if an owner didn't release it when it was canceled.
-                driveBase.cancelExclusiveAccess();
-                driveBase.acquireExclusiveAccess(owner);
-                ((TrcSwerveDrive) driveBase).setXMode(owner);
-            }
-            else
-            {
-                driveBase.releaseExclusiveAccess(owner);
-            }
-            commLossXModeActive = enabled;
-            globalTracer.traceInfo(moduleName, "***** Comm loss X-Mode=" + enabled + ". *****");
-        }
-    }   //setCommLossXModeEnabled
 
     /**
      * This method relocalizes the robot by resetting its field pose to a known field position (e.g. an alliance-wall

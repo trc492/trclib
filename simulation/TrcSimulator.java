@@ -62,6 +62,7 @@ public class TrcSimulator
     // The mechanisms by the name of the motor that moves them.
     private static final HashMap<String, TrcSimMechanism> mechanisms = new HashMap<>();
     private static TrcSimDriveBase driveBase = null;
+    private static volatile TrcSimRobotModel robotModel = null;
     private static volatile boolean hardwareSimulated = false;
     private static volatile boolean logsEnabled = true;
     private static BooleanSupplier robotEnabled = null;
@@ -169,6 +170,23 @@ public class TrcSimulator
     }   //getMechanism
 
     /**
+     * This method stops all mechanisms that have a hard stop and puts them back where they were when their motors were
+     * created, as if the robot was turned off and on by hand. Mechanisms without hard stops (e.g. flywheels and drive
+     * wheels) are left alone. It doesn't move the robot. Call it between two runs of the robot in the same program.
+     */
+    public static void resetMechanisms()
+    {
+        synchronized (simLock)
+        {
+            update();
+            for (TrcSimMechanism mechanism: mechanisms.values())
+            {
+                mechanism.reset();
+            }
+        }
+    }   //resetMechanisms
+
+    /**
      * This method sets the simulated drive base, which moves the robot when its wheels turn.
      *
      * @param driveBase specifies the simulated drive base.
@@ -197,7 +215,28 @@ public class TrcSimulator
     }   //getDriveBase
 
     /**
-     * This method removes all simulated motors, mechanisms and the platform hooks, and recharges the battery.
+     * This method sets the moving parts of the robot for a 3D view.
+     *
+     * @param robotModel specifies the moving parts, null to publish none.
+     */
+    public static void setRobotModel(TrcSimRobotModel robotModel)
+    {
+        TrcSimulator.robotModel = robotModel;
+    }   //setRobotModel
+
+    /**
+     * This method returns the moving parts of the robot for a 3D view.
+     *
+     * @return moving parts, null if there are none.
+     */
+    public static TrcSimRobotModel getRobotModel()
+    {
+        return robotModel;
+    }   //getRobotModel
+
+    /**
+     * This method removes all simulated motors, mechanisms, the robot model and the platform hooks, and recharges the
+     * battery.
      */
     public static void shutdown()
     {
@@ -206,6 +245,7 @@ public class TrcSimulator
             motors.clear();
             mechanisms.clear();
             driveBase = null;
+            robotModel = null;
             robotEnabled = null;
             batteryVoltageConsumer = null;
             batteryVoltage = BATTERY_VOLTAGE;
