@@ -49,7 +49,9 @@ import trclib.subsystem.TrcSubsystem;
  * <li>registerButtonHandler runs a method when the button is pressed, for what isn't the action of a subsystem.</li>
  * </ul>
  * Sticks: registerAnalogControl sends the values of one or more analog controls to an analog action of a subsystem on
- * every slow loop.
+ * every slow loop. Like a button, it can have two actions, one while AltFunc is held and one while it isn't (e.g.
+ * moving an elevator with and without position limits). When AltFunc changes, the action that loses the controls gets
+ * zeros.
  * <p>
  * In a profile that is a copy of another one, the first registration with a button replaces what was copied for it,
  * the next ones add to it. Registering null makes the button do nothing.
@@ -141,29 +143,63 @@ public class TrcGamepadProfile
     }   //class ButtonBinding
 
     /**
-     * This class contains the analog controls of an analog action.
+     * This class contains the analog controls of an analog action, and if it uses them with or without AltFunc or both.
      */
     private static class AnalogBinding
     {
         final TrcSubsystem<?, ?> subsystem;
         final Enum<?> action;
         final AnalogType[] controls;
+        final boolean withoutAltFunc;
+        final boolean withAltFunc;
         final double[] inputs;
+        // True if the action has got the controls since it was last stopped.
+        boolean active = false;
 
         /**
          * Constructor: Creates an instance of the object.
          *
          * @param subsystem specifies the subsystem of the action.
          * @param action specifies the analog action.
+         * @param withoutAltFunc specifies true if the action uses the controls while AltFunc isn't held.
+         * @param withAltFunc specifies true if the action uses the controls while AltFunc is held.
          * @param controls specifies the analog controls in the order of the action's inputs.
          */
-        AnalogBinding(TrcSubsystem<?, ?> subsystem, Enum<?> action, AnalogType[] controls)
+        AnalogBinding(
+            TrcSubsystem<?, ?> subsystem, Enum<?> action, boolean withoutAltFunc, boolean withAltFunc,
+            AnalogType[] controls)
         {
             this.subsystem = subsystem;
             this.action = action;
+            this.withoutAltFunc = withoutAltFunc;
+            this.withAltFunc = withAltFunc;
             this.controls = controls;
             this.inputs = new double[controls.length];
         }   //AnalogBinding
+
+        /**
+         * This method checks if the action uses the controls.
+         *
+         * @param altFunc specifies true if AltFunc is held, false otherwise.
+         * @return true if the action uses the controls, false otherwise.
+         */
+        boolean isSelected(boolean altFunc)
+        {
+            return altFunc? withAltFunc: withoutAltFunc;
+        }   //isSelected
+
+        /**
+         * This method sends zeros to the action if it was using the controls, because nothing would stop it any more.
+         */
+        void release()
+        {
+            if (active)
+            {
+                active = false;
+                Arrays.fill(inputs, 0.0);
+                subsystem.performAnalogAction(action, inputs);
+            }
+        }   //release
 
     }   //class AnalogBinding
 
@@ -206,7 +242,10 @@ public class TrcGamepadProfile
             for (AnalogBinding binding: profileToCopy.analogBindings.values())
             {
                 analogBindings.put(
-                    binding.action, new AnalogBinding(binding.subsystem, binding.action, binding.controls));
+                    binding.action,
+                    new AnalogBinding(
+                        binding.subsystem, binding.action, binding.withoutAltFunc, binding.withAltFunc,
+                        binding.controls));
             }
             altFuncButton = profileToCopy.altFuncButton;
             exponent = profileToCopy.exponent;
@@ -227,7 +266,8 @@ public class TrcGamepadProfile
     }   //toString
 
     /**
-     * This method sets the button that selects the second action of the other buttons while it is held.
+     * This method sets the button that selects the second action of the other buttons and the analog controls while it
+     * is held.
      *
      * @param button specifies the AltFunc button, null for none.
      * @return this object for chaining.
@@ -367,8 +407,33 @@ public class TrcGamepadProfile
     }   //registerButtonHandler
 
     /**
-     * This method registers the analog controls of an analog action. It replaces the ones registered before for the
-     * same action.
+     * This method registers the analog controls of two analog actions, one without and one with AltFunc. It replaces
+     * the controls registered before for each of the actions.
+     *
+     * @param normalAction specifies the analog action without AltFunc, null for none.
+     * @param altAction specifies the analog action with AltFunc, null for none.
+     * @param controls specifies the analog controls in the order of the inputs of both actions, none to remove the
+     *        actions from the profile.
+     * @return this object for chaining.
+     */
+    public TrcGamepadProfile registerAnalogControl(Enum<?> normalAction, Enum<?> altAction, AnalogType... controls)
+    {
+        if (normalAction == altAction)
+        {
+            addAnalogBinding(normalAction, true, true, controls);
+        }
+        else
+        {
+            addAnalogBinding(normalAction, true, false, controls);
+            addAnalogBinding(altAction, false, true, controls);
+        }
+
+        return this;
+    }   //registerAnalogControl
+
+    /**
+     * This method registers the analog controls of an analog action, with or without AltFunc. It replaces the ones
+     * registered before for the same action.
      *
      * @param action specifies the analog action.
      * @param controls specifies the analog controls in the order of the action's inputs, none to remove the action from
@@ -377,23 +442,49 @@ public class TrcGamepadProfile
      */
     public TrcGamepadProfile registerAnalogControl(Enum<?> action, AnalogType... controls)
     {
-        TrcSubsystem<?, ?> subsystem = TrcSubsystem.getSubsystemOfAnalogAction(action);
-
-        if (subsystem == null)
+        if (controls.length > 0 && controls[0] == null)
         {
-            traceSkippedAction(action);
-        }
-        else if (controls.length == 0)
-        {
-            analogBindings.remove(action);
-        }
-        else
-        {
-            analogBindings.put(action, new AnalogBinding(subsystem, action, controls));
+            // Java takes a null altAction for the first control because AnalogType is an enum too.
+            return registerAnalogControl(action, (Enum<?>) null, Arrays.copyOfRange(controls, 1, controls.length));
         }
 
-        return this;
+        return registerAnalogControl(action, action, controls);
     }   //registerAnalogControl
+
+    /**
+     * This method adds an analog action to the profile, or removes it if it has no controls.
+     *
+     * @param action specifies the analog action, can be null.
+     * @param withoutAltFunc specifies true if the action uses the controls while AltFunc isn't held.
+     * @param withAltFunc specifies true if the action uses the controls while AltFunc is held.
+     * @param controls specifies the analog controls in the order of the action's inputs.
+     */
+    private void addAnalogBinding(
+        Enum<?> action, boolean withoutAltFunc, boolean withAltFunc, AnalogType[] controls)
+    {
+        if (action != null)
+        {
+            TrcSubsystem<?, ?> subsystem = TrcSubsystem.getSubsystemOfAnalogAction(action);
+
+            if (subsystem == null)
+            {
+                traceSkippedAction(action);
+            }
+            else
+            {
+                AnalogBinding prevBinding =
+                    controls.length == 0?
+                        analogBindings.remove(action):
+                        analogBindings.put(
+                            action, new AnalogBinding(subsystem, action, withoutAltFunc, withAltFunc, controls));
+
+                if (prevBinding != null)
+                {
+                    prevBinding.release();
+                }
+            }
+        }
+    }   //addAnalogBinding
 
     /**
      * This method creates the object that runs the button action of a subsystem.
@@ -489,11 +580,7 @@ public class TrcGamepadProfile
             bindings.forEach(ButtonBinding::release);
         }
 
-        for (AnalogBinding binding: analogBindings.values())
-        {
-            Arrays.fill(binding.inputs, 0.0);
-            binding.subsystem.performAnalogAction(binding.action, binding.inputs);
-        }
+        analogBindings.values().forEach(AnalogBinding::release);
         altFunc = false;
     }   //stop
 
@@ -508,6 +595,14 @@ public class TrcGamepadProfile
         if (button == altFuncButton)
         {
             altFunc = pressed;
+            // The actions that get the controls now start in the next slow loop, after these have been stopped.
+            for (AnalogBinding binding: analogBindings.values())
+            {
+                if (!binding.isSelected(altFunc))
+                {
+                    binding.release();
+                }
+            }
         }
 
         boolean blocked = anyButtonHandler != null && anyButtonHandler.buttonEvent(button, pressed);
@@ -546,11 +641,15 @@ public class TrcGamepadProfile
     {
         for (AnalogBinding binding: analogBindings.values())
         {
-            for (int i = 0; i < binding.controls.length; i++)
+            if (binding.isSelected(altFunc))
             {
-                binding.inputs[i] = gamepad.getAnalogValue(binding.controls[i], true);
+                for (int i = 0; i < binding.controls.length; i++)
+                {
+                    binding.inputs[i] = gamepad.getAnalogValue(binding.controls[i], true);
+                }
+                binding.active = true;
+                binding.subsystem.performAnalogAction(binding.action, binding.inputs);
             }
-            binding.subsystem.performAnalogAction(binding.action, binding.inputs);
         }
     }   //updateAnalogControls
 
@@ -574,7 +673,9 @@ public class TrcGamepadProfile
         for (AnalogBinding binding: analogBindings.values())
         {
             gamepad.tracer.traceInfo(
-                prefix, "    " + Arrays.toString(binding.controls) + ": " + binding.subsystem + "." + binding.action);
+                prefix, "    " + Arrays.toString(binding.controls) + ": " + binding.subsystem + "." + binding.action +
+                (binding.withoutAltFunc && binding.withAltFunc? "":
+                 binding.withAltFunc? " with AltFunc": " without AltFunc"));
         }
     }   //traceProfile
 

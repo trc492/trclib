@@ -193,7 +193,7 @@ public abstract class TrcSubsystem<ButtonAction extends Enum<ButtonAction>, Anal
 
     /**
      * This method performs an analog action. A gamepad profile calls it on every slow loop, and with zeros when it
-     * stops controlling the robot.
+     * stops controlling the robot or when AltFunc gives the analog controls to another action.
      *
      * @param action specifies the analog action to perform.
      * @param inputs specifies the values of the analog controls (-1.0 to 1.0) in the order described by the action. The
