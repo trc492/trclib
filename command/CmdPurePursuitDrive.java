@@ -24,8 +24,6 @@ package trclib.command;
 
 import trclib.controller.TrcPidController;
 import trclib.drivebase.TrcDriveBase;
-import trclib.pathdrive.TrcPath;
-import trclib.pathdrive.TrcPose2d;
 import trclib.pathdrive.TrcPurePursuitDrive;
 import trclib.robotcore.TrcCommand;
 import trclib.robotcore.TrcEvent;
@@ -42,17 +40,7 @@ public class CmdPurePursuitDrive extends TrcCommand
 
     private final TrcPurePursuitDrive purePursuitDrive;
     private final TrcEvent event;
-    // The path and drive parameters set by setPath (path and poses are both null until a path is set).
-    private double timeout = 0.0;
-    private boolean incrementalPath = false;
-    private boolean useDefaultProfile = true;
-    private Double maxVel = null;
-    private Double maxAccel = null;
-    private Double maxDecel = null;
-    private Double drivePowerLimit = null;
-    private Double turnPowerLimit = null;
-    private TrcPath path = null;
-    private TrcPose2d[] poses = null;
+    private TrcPurePursuitDrive.PathParams pathParams = null;
 
     /**
      * Constructor: Create an instance of the object.
@@ -100,192 +88,14 @@ public class CmdPurePursuitDrive extends TrcCommand
     }   //CmdPurePursuitDrive
 
     /**
-     * This method sets the path for start to drive, from the specified drive path.
+     * This method sets the path for start to drive.
      *
-     * @param timeout specifies the maximum time allowed for this operation.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param drivePowerLimit specifies the drive power limit, null if not provided.
-     * @param turnPowerLimit specifies the turn power limit, null if not provided.
-     * @param path specifies the drive path with waypoints.
+     * @param pathParams specifies the path and how to drive it. The command sets the completion event.
      */
-    public void setPath(
-        double timeout, Double maxVel, Double maxAccel, Double maxDecel, Double drivePowerLimit, Double turnPowerLimit,
-        TrcPath path)
+    public void setPath(TrcPurePursuitDrive.PathParams pathParams)
     {
-        setPathParams(timeout, false, false, maxVel, maxAccel, maxDecel, drivePowerLimit, turnPowerLimit, path, null);
+        this.pathParams = pathParams;
     }   //setPath
-
-    /**
-     * This method sets the path for start to drive, from the specified drive path.
-     *
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param path specifies the drive path with waypoints.
-     */
-    public void setPath(Double maxVel, Double maxAccel, Double maxDecel, TrcPath path)
-    {
-        setPathParams(0.0, false, false, maxVel, maxAccel, maxDecel, null, null, path, null);
-    }   //setPath
-
-    /**
-     * This method sets the path for start to drive, from the specified drive path.
-     *
-     * @param timeout specifies the maximum time allowed for this operation.
-     * @param path specifies the drive path with waypoints.
-     */
-    public void setPath(double timeout, TrcPath path)
-    {
-        setPathParams(timeout, false, true, null, null, null, null, null, path, null);
-    }   //setPath
-
-    /**
-     * This method sets the path for start to drive, from the specified drive path.
-     *
-     * @param path specifies the drive path with waypoints.
-     */
-    public void setPath(TrcPath path)
-    {
-        setPathParams(0.0, false, true, null, null, null, null, null, path, null);
-    }   //setPath
-
-    /**
-     * This method sets the path for start to drive, from the specified poses in the drive path.
-     *
-     * @param timeout specifies the maximum time allowed for this operation.
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param drivePowerLimit specifies the drive power limit, null if not provided.
-     * @param turnPowerLimit specifies the turn power limit, null if not provided.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void setPath(
-        double timeout, boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel,
-        Double drivePowerLimit, Double turnPowerLimit, TrcPose2d... poses)
-    {
-        setPathParams(
-            timeout, incrementalPath, false, maxVel, maxAccel, maxDecel, drivePowerLimit, turnPowerLimit, null, poses);
-    }   //setPath
-
-    /**
-     * This method sets the path for start to drive, from the specified poses in the drive path.
-     *
-     * @param timeout specifies the maximum time allowed for this operation.
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void setPath(
-        double timeout, boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel, TrcPose2d... poses)
-    {
-        setPathParams(timeout, incrementalPath, false, maxVel, maxAccel, maxDecel, null, null, null, poses);
-    }   //setPath
-
-    /**
-     * This method sets the path for start to drive, from the specified poses read either from the built-in resources
-     * or from a file.
-     *
-     * @param timeout specifies the maximum time allowed for this operation.
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param drivePowerLimit specifies the drive power limit, null if not provided.
-     * @param turnPowerLimit specifies the turn power limit, null if not provided.
-     * @param path specifies the file system path or resource name.
-     * @param loadFromResources specifies true if the data is from attached resources, false if from file system.
-     */
-    public void setPath(
-        double timeout, boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel,
-        Double drivePowerLimit, Double turnPowerLimit, String path, boolean loadFromResources)
-    {
-        // Read the file now (typically at init), so start doesn't have to.
-        setPathParams(
-            timeout, incrementalPath, false, maxVel, maxAccel, maxDecel, drivePowerLimit, turnPowerLimit, null,
-            TrcPose2d.loadPosesFromCsv(path, loadFromResources));
-    }   //setPath
-
-    /**
-     * This method sets the path for start to drive, from the specified poses in the drive path.
-     *
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void setPath(
-        boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel, TrcPose2d... poses)
-    {
-        setPathParams(0.0, incrementalPath, false, maxVel, maxAccel, maxDecel, null, null, null, poses);
-    }   //setPath
-
-    /**
-     * This method sets the path for start to drive, from the specified poses in the drive path.
-     *
-     * @param timeout specifies the maximum time allowed for this operation.
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void setPath(double timeout, boolean incrementalPath, TrcPose2d... poses)
-    {
-        setPathParams(timeout, incrementalPath, true, null, null, null, null, null, null, poses);
-    }   //setPath
-
-    /**
-     * This method sets the path for start to drive, from the specified poses in the drive path.
-     *
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void setPath(boolean incrementalPath, TrcPose2d... poses)
-    {
-        setPathParams(0.0, incrementalPath, true, null, null, null, null, null, null, poses);
-    }   //setPath
-
-    /**
-     * This method stores the path and drive parameters that startCommand starts the drive with.
-     *
-     * @param timeout specifies the maximum time allowed for the drive, 0 for no timeout.
-     * @param incrementalPath specifies true if each pose is relative to the previous pose in the path, false if the
-     *        poses are in the same reference frame as the start pose (poses only).
-     * @param useDefaultProfile specifies true to use the drive's default trapezoid velocity profile, false to use
-     *        maxVel, maxAccel and maxDecel.
-     * @param maxVel specifies the maximum velocity of the trapezoid velocity profile, null if not applying one.
-     * @param maxAccel specifies the maximum acceleration of the trapezoid velocity profile, null if not applying one.
-     * @param maxDecel specifies the maximum deceleration of the trapezoid velocity profile, null if not applying one.
-     * @param drivePowerLimit specifies the drive power limit, null to keep the current one.
-     * @param turnPowerLimit specifies the turn power limit, null to keep the current one.
-     * @param path specifies the drive path, null if the path is given by poses.
-     * @param poses specifies the waypoint poses of the drive path, null if the path is given by path.
-     */
-    private void setPathParams(
-        double timeout, boolean incrementalPath, boolean useDefaultProfile, Double maxVel, Double maxAccel,
-        Double maxDecel, Double drivePowerLimit, Double turnPowerLimit, TrcPath path, TrcPose2d[] poses)
-    {
-        this.timeout = timeout;
-        this.incrementalPath = incrementalPath;
-        this.useDefaultProfile = useDefaultProfile;
-        this.maxVel = maxVel;
-        this.maxAccel = maxAccel;
-        this.maxDecel = maxDecel;
-        this.drivePowerLimit = drivePowerLimit;
-        this.turnPowerLimit = turnPowerLimit;
-        this.path = path;
-        this.poses = poses;
-    }   //setPathParams
 
     //
     // Implements the TrcCommand abstract methods.
@@ -299,40 +109,12 @@ public class CmdPurePursuitDrive extends TrcCommand
     @Override
     protected void startCommand()
     {
-        if (path == null && poses == null)
+        if (pathParams == null)
         {
             throw new IllegalStateException(instanceName + ": setPath must be called before start.");
         }
 
-        if (drivePowerLimit != null)
-        {
-            purePursuitDrive.setMoveOutputLimit(drivePowerLimit);
-        }
-
-        if (turnPowerLimit != null)
-        {
-            purePursuitDrive.setRotOutputLimit(turnPowerLimit);
-        }
-
-        if (path != null)
-        {
-            if (useDefaultProfile)
-            {
-                purePursuitDrive.start(event, timeout, path);
-            }
-            else
-            {
-                purePursuitDrive.start(event, timeout, maxVel, maxAccel, maxDecel, null, path);
-            }
-        }
-        else if (useDefaultProfile)
-        {
-            purePursuitDrive.start(event, timeout, incrementalPath, null, poses);
-        }
-        else
-        {
-            purePursuitDrive.start(event, timeout, incrementalPath, maxVel, maxAccel, maxDecel, null, poses);
-        }
+        purePursuitDrive.start(pathParams.setCompletionEvent(event));
     }   //startCommand
 
     /**

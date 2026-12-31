@@ -179,6 +179,7 @@ public abstract class TrcRobot extends OpModeRobot
         private boolean traceLogEnabled = false;
         private boolean dataLogEnabled = false;
         private BooleanSupplier zeroCalSupplier = null;
+        private boolean odometryInDisabled = false;
 
         /**
          * This method returns the string form of the object.
@@ -193,7 +194,8 @@ public abstract class TrcRobot extends OpModeRobot
                    ",poseAlliance=" + poseAlliance +
                    ",traceLogEnabled=" + traceLogEnabled +
                    ",dataLogEnabled=" + dataLogEnabled +
-                   ",hasZeroCal=" + (zeroCalSupplier != null) + ")";
+                   ",hasZeroCal=" + (zeroCalSupplier != null) +
+                   ",odometryInDisabled=" + odometryInDisabled + ")";
         }   //toString
 
         /**
@@ -262,6 +264,22 @@ public abstract class TrcRobot extends OpModeRobot
             this.zeroCalSupplier = zeroCalSupplier;
             return this;
         }   //setZeroCalOnStart
+
+        /**
+         * This method sets whether the odometry also runs in Disabled. If it does, it runs all the time and keeps the
+         * robot pose from one robot mode to the next. The robot can then be localized by vision while it is placed
+         * before a match (see TrcVisionLocalizer), and Autonomous starts with that pose. If it doesn't, every robot
+         * mode starts with a robot pose of 0, except that TeleOp continues with the one from the end of Autonomous.
+         *
+         * @param odometryInDisabled specifies true to run the odometry in Disabled too, false to only run it while the
+         *        robot is enabled.
+         * @return this object for chaining.
+         */
+        public Params setOdometryInDisabled(boolean odometryInDisabled)
+        {
+            this.odometryInDisabled = odometryInDisabled;
+            return this;
+        }   //setOdometryInDisabled
 
     }   //class Params
 
@@ -336,6 +354,8 @@ public abstract class TrcRobot extends OpModeRobot
     private TrcDriveBase driveBase = null;
     // Robot pose at the end of Autonomous, restored by the following TeleOp.
     private TrcPose2d endOfAutoRobotPose = null;
+    // Odometry that also runs in Disabled is started once, by the first robot mode.
+    private boolean odometryStarted = false;
     // Name for the log files of the current mode, null if no mode has started yet.
     private String modeLogName = null;
     private boolean zeroCalibrated = false;
@@ -1183,6 +1203,12 @@ public abstract class TrcRobot extends OpModeRobot
         String prevLogName = modeLogName;
         modeLogName = getModeLogName(runMode);
 
+        if (params.odometryInDisabled && driveBase != null && !odometryStarted)
+        {
+            driveBase.setOdometryEnabled(true);
+            odometryStarted = true;
+        }
+
         if (runMode == RunMode.DISABLED_MODE)
         {
             startNewLogs(prevLogName);
@@ -1202,7 +1228,10 @@ public abstract class TrcRobot extends OpModeRobot
             if (driveBase != null)
             {
                 setCommLossXModeEnabled(false);
-                startDriveBase(runMode);
+                if (!params.odometryInDisabled)
+                {
+                    startOdometry(runMode);
+                }
             }
 
             // Autonomous zero calibrates after it has set the robot start position.
@@ -1248,7 +1277,7 @@ public abstract class TrcRobot extends OpModeRobot
         TrcSubsystem.stopDataLogTask();
         cancelAll();
 
-        if (runMode != RunMode.DISABLED_MODE && driveBase != null)
+        if (runMode != RunMode.DISABLED_MODE && driveBase != null && !params.odometryInDisabled)
         {
             if (runMode == RunMode.AUTO_MODE)
             {
@@ -1337,11 +1366,11 @@ public abstract class TrcRobot extends OpModeRobot
     }   //startNewLogs
 
     /**
-     * This method starts the drive base for a robot mode.
+     * This method starts the odometry for a robot mode, if it doesn't run in Disabled.
      *
      * @param runMode specifies the robot mode that is about to start.
      */
-    private void startDriveBase(RunMode runMode)
+    private void startOdometry(RunMode runMode)
     {
         driveBase.setOdometryEnabled(true);
         if (runMode == RunMode.TELEOP_MODE && endOfAutoRobotPose != null)
@@ -1351,7 +1380,7 @@ public abstract class TrcRobot extends OpModeRobot
             // Consume it so it's no longer valid for the next run.
             endOfAutoRobotPose = null;
         }
-    }   //startDriveBase
+    }   //startOdometry
 
     /**
      * This method cancels all pending operations and releases the ownership of all subsystems.

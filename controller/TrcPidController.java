@@ -59,6 +59,8 @@ public class TrcPidController
     private static final double DEF_STALL_DETECTION_DELAY = 0.5;
     private static final double DEF_STALL_DETECTION_TIMEOUT = 0.2;
     private static final double DEF_STALL_ERR_RATE_THRESHOLD = 0.1;
+    // A setpoint that is calculated again in every loop changes by a rounding error. That isn't a new target.
+    private static final double SETPOINT_ROUNDING_TOLERANCE = 1e-6;
 
     /**
      * This class encapsulates all the PIDF coefficients into a single object and makes it more efficient to pass
@@ -1186,12 +1188,12 @@ public class TrcPidController
                 // Relative setpoint is only applicable for position setpoint, all other setpoints are absolute.
                 double newSetpoint = absSetPoint ? posSetpoint : pidCtrlState.input + posSetpoint;
 
-                if (newSetpoint != pidCtrlState.posSetpoint)
+                if (Math.abs(newSetpoint - pidCtrlState.posSetpoint) > SETPOINT_ROUNDING_TOLERANCE)
                 {
                     // The target moved: which side we approach it from must be determined again.
-                    pidCtrlState.posSetpoint = newSetpoint;
                     pidCtrlState.setPointSign = 0.0;
                 }
+                pidCtrlState.posSetpoint = newSetpoint;
             }
 
             if (velSetpoint != null)

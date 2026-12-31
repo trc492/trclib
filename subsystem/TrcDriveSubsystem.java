@@ -1450,8 +1450,13 @@ public abstract class TrcDriveSubsystem
         tuneEvent = new TrcEvent(tuneOwner);
         tuneEvent.setCallback(this::tuneMoveDone, tuneEvent);
         purePursuitDrive.start(
-            tuneOwner, tuneEvent, 0.0, false, baseParams.profiledMaxDriveVelocity,
-            baseParams.profiledMaxDriveAcceleration, baseParams.profiledMaxDriveDeceleration, null, targetPose);
+            new TrcPurePursuitDrive.PathParams()
+                .setOwner(tuneOwner)
+                .setCompletionEvent(tuneEvent)
+                .setMotionProfile(
+                    baseParams.profiledMaxDriveVelocity, baseParams.profiledMaxDriveAcceleration,
+                    baseParams.profiledMaxDriveDeceleration)
+                .setPath(false, targetPose));
         driveTracer.traceInfo(
             instanceName, ">>>>> Tune %s: goal=%.1f, targetPose=%s", tuneItemName, tuneGoal, targetPose);
     }   //startTuneMove

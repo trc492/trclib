@@ -69,6 +69,204 @@ public class TrcPurePursuitDrive
         public TrcWaypoint waypoint;
     }   //class WaypointContext
 
+    /**
+     * This class contains everything about one path: the path itself and how to drive it. Only the path is required.
+     * The output limits, no oscillation and the motion profile only apply to this path. The ones that are not set are
+     * the defaults of the Pure Pursuit drive (see setDefaultOutputLimits, setDefaultNoOscillation and
+     * setMotionProfileParameters), which this path doesn't change.
+     */
+    public static class PathParams
+    {
+        private String owner = null;
+        private TrcEvent completionEvent = null;
+        private double timeout = 0.0;
+        private Double moveLimit = null;
+        private Double turnLimit = null;
+        private Boolean noOscillation = null;
+        private boolean useDefaultProfile = true;
+        private Double maxVelocity = null;
+        private Double maxAcceleration = null;
+        private Double maxDeceleration = null;
+        private boolean incrementalPath = false;
+        private TrcPath path = null;
+        private boolean pathPrepared = false;
+        private TrcPose2d[] poses = null;
+        private TrcEvent.Callback waypointCallback = null;
+
+        /**
+         * This method sets the owner of the drive base.
+         *
+         * @param owner specifies the ID string of the caller that has exclusive access of the drive base, null if none.
+         * @return this object for chaining.
+         */
+        public PathParams setOwner(String owner)
+        {
+            this.owner = owner;
+            return this;
+        }   //setOwner
+
+        /**
+         * This method sets the event to signal when the path is completed.
+         *
+         * @param completionEvent specifies the event. It is canceled if the path is canceled.
+         * @return this object for chaining.
+         */
+        public PathParams setCompletionEvent(TrcEvent completionEvent)
+        {
+            this.completionEvent = completionEvent;
+            return this;
+        }   //setCompletionEvent
+
+        /**
+         * This method sets the time limit of the path.
+         *
+         * @param timeout specifies the maximum time allowed in seconds, 0.0 for no timeout.
+         * @return this object for chaining.
+         */
+        public PathParams setTimeout(double timeout)
+        {
+            this.timeout = timeout;
+            return this;
+        }   //setTimeout
+
+        /**
+         * This method sets the output power limits the path starts with.
+         *
+         * @param moveLimit specifies the output power limit for movement (X and Y), null for the default.
+         * @param turnLimit specifies the output power limit for turning, null for the default.
+         * @return this object for chaining.
+         */
+        public PathParams setOutputLimits(Double moveLimit, Double turnLimit)
+        {
+            this.moveLimit = moveLimit;
+            this.turnLimit = turnLimit;
+            return this;
+        }   //setOutputLimits
+
+        /**
+         * This method sets if the heading at the end of the path may oscillate.
+         *
+         * @param noOscillation specifies true to be done as soon as the heading is within tolerance or has passed the
+         *        target, false to let it settle.
+         * @return this object for chaining.
+         */
+        public PathParams setNoOscillation(boolean noOscillation)
+        {
+            this.noOscillation = noOscillation;
+            return this;
+        }   //setNoOscillation
+
+        /**
+         * This method sets the trapezoid motion profile of the path. If one of them is null, the path has no motion
+         * profile, even if there is a default one.
+         *
+         * @param maxVelocity specifies the maximum velocity in inches per second.
+         * @param maxAcceleration specifies the maximum acceleration in inches per second squared.
+         * @param maxDeceleration specifies the maximum deceleration in inches per second squared.
+         * @return this object for chaining.
+         */
+        public PathParams setMotionProfile(Double maxVelocity, Double maxAcceleration, Double maxDeceleration)
+        {
+            this.useDefaultProfile = false;
+            this.maxVelocity = maxVelocity;
+            this.maxAcceleration = maxAcceleration;
+            this.maxDeceleration = maxDeceleration;
+            return this;
+        }   //setMotionProfile
+
+        /**
+         * This method sets the path from an array of poses.
+         *
+         * @param incrementalPath specifies true if each pose is relative to the previous one, false if they are field
+         *        positions.
+         * @param poses specifies the poses to drive through. The robot starts from where it is, so its position is not
+         *        one of them.
+         * @return this object for chaining.
+         */
+        public PathParams setPath(boolean incrementalPath, TrcPose2d... poses)
+        {
+            if (poses == null || poses.length == 0)
+            {
+                throw new IllegalArgumentException("Path cannot be null or empty!");
+            }
+
+            this.path = null;
+            this.pathPrepared = false;
+            this.incrementalPath = incrementalPath;
+            this.poses = poses;
+            return this;
+        }   //setPath
+
+        /**
+         * This method sets the path from a file. It reads the file, so call it before the match.
+         *
+         * @param incrementalPath specifies true if each pose is relative to the previous one, false if they are field
+         *        positions.
+         * @param fileName specifies the file system path or resource name of the csv file.
+         * @param loadFromResources specifies true if the file is an attached resource, false if from file system.
+         * @return this object for chaining.
+         */
+        public PathParams setPath(boolean incrementalPath, String fileName, boolean loadFromResources)
+        {
+            TrcPose2d[] filePoses = TrcPose2d.loadPosesFromCsv(fileName, loadFromResources);
+
+            if (filePoses.length == 0)
+            {
+                throw new IllegalArgumentException("There is no pose in " + fileName + "!");
+            }
+
+            return setPath(incrementalPath, filePoses);
+        }   //setPath
+
+        /**
+         * This method sets the path from a path object.
+         *
+         * @param path specifies the path. It must start at (0, 0). Position is relative to where the robot is at the
+         *        start, heading is absolute, and the velocity must always be positive.
+         * @return this object for chaining.
+         */
+        public PathParams setPath(TrcPath path)
+        {
+            if (path == null || path.getSize() == 0)
+            {
+                throw new IllegalArgumentException("Path cannot be null or empty!");
+            }
+
+            this.path = path;
+            this.pathPrepared = false;
+            this.poses = null;
+            return this;
+        }   //setPath
+
+        /**
+         * This method sets the path from one that preparePath has prepared. It is driven as it is, so its motion
+         * profile is the one it was prepared with.
+         *
+         * @param preparedPath specifies the path that preparePath returned.
+         * @return this object for chaining.
+         */
+        public PathParams setPreparedPath(TrcPath preparedPath)
+        {
+            setPath(preparedPath);
+            this.pathPrepared = true;
+            return this;
+        }   //setPreparedPath
+
+        /**
+         * This method sets the method to call when the robot reaches a waypoint. Its context is a WaypointContext. Use
+         * setCurrentOutputLimits in it to change the output limits for the rest of the path.
+         *
+         * @param waypointCallback specifies the method to call.
+         * @return this object for chaining.
+         */
+        public PathParams setWaypointCallback(TrcEvent.Callback waypointCallback)
+        {
+            this.waypointCallback = waypointCallback;
+            return this;
+        }   //setWaypointCallback
+
+    }   //class PathParams
+
     public interface TargetHeadingOffset
     {
         /**
@@ -108,8 +306,13 @@ public class TrcPurePursuitDrive
     private boolean verbosePidInfo = false;
     private TrcRobotBattery battery = null;
 
+    // Defaults for the paths that don't set their own.
+    private double defMoveOutputLimit = Double.POSITIVE_INFINITY;
+    private double defTurnOutputLimit = Double.POSITIVE_INFINITY;
+    private boolean defNoOscillation = false;
+    // Output limits of the path being driven.
     private double moveOutputLimit = Double.POSITIVE_INFINITY;
-    private double rotOutputLimit = Double.POSITIVE_INFINITY;
+    private double turnOutputLimit = Double.POSITIVE_INFINITY;
     private TrcEvent.Callback waypointCallback = null;
     private TrcEvent waypointEvent = null;
     private WaypointContext waypointContext = null;
@@ -281,6 +484,14 @@ public class TrcPurePursuitDrive
         return turnPidCtrl;
     }   //getTurnPidCtrl
 
+    /**
+     * This method sets the default trapezoid motion profile, for the paths that don't set their own. There is none if
+     * one of the parameters is null.
+     *
+     * @param maxVelocity specifies the maximum velocity in inches per second.
+     * @param maxAcceleration specifies the maximum acceleration in inches per second squared.
+     * @param maxDeceleration specifies the maximum deceleration in inches per second squared.
+     */
     public synchronized void setMotionProfileParameters(
         Double maxVelocity, Double maxAcceleration, Double maxDeceleration)
     {
@@ -530,24 +741,52 @@ public class TrcPurePursuitDrive
     }   //setVelocityPidCoefficients
 
     /**
-     * Sets the movement output power limit.
+     * This method sets the default output power limits, for the paths that don't set their own. It doesn't change the
+     * path being driven.
      *
-     * @param limit specifies the output power limit for movement (X and Y).
+     * @param moveLimit specifies the output power limit for movement (X and Y), null to leave it unchanged.
+     * @param turnLimit specifies the output power limit for turning, null to leave it unchanged.
      */
-    public synchronized void setMoveOutputLimit(double limit)
+    public synchronized void setDefaultOutputLimits(Double moveLimit, Double turnLimit)
     {
-        moveOutputLimit = Math.abs(limit);
-    }   //setMoveOutputLimit
+        if (moveLimit != null) defMoveOutputLimit = Math.abs(moveLimit);
+        if (turnLimit != null) defTurnOutputLimit = Math.abs(turnLimit);
+    }   //setDefaultOutputLimits
 
     /**
-     * Sets the rotation output power limit.
+     * This method changes the output power limits of the path being driven, e.g. in a waypoint callback. They end with
+     * the path. Without an active path, it only traces a warning.
      *
-     * @param limit specifies the output power limit for rotation.
+     * @param moveLimit specifies the output power limit for movement (X and Y), null to leave it unchanged.
+     * @param turnLimit specifies the output power limit for turning, null to leave it unchanged.
      */
-    public synchronized void setRotOutputLimit(double limit)
+    public synchronized void setCurrentOutputLimits(Double moveLimit, Double turnLimit)
     {
-        rotOutputLimit = Math.abs(limit);
-    }   //setRotOutputLimit
+        if (isActive())
+        {
+            if (moveLimit != null) moveOutputLimit = Math.abs(moveLimit);
+            if (turnLimit != null) turnOutputLimit = Math.abs(turnLimit);
+        }
+        else
+        {
+            tracer.traceWarn(
+                instanceName, "There is no active path to change the output limits of (move=%s, turn=%s).", moveLimit,
+                turnLimit);
+        }
+    }   //setCurrentOutputLimits
+
+    /**
+     * This method sets if the heading at the end of a path may oscillate, for the paths that don't set it themselves.
+     * It doesn't change the path being driven.
+     *
+     * @param noOscillation specifies true to be done as soon as the heading is within tolerance or has passed the
+     *        target, false to let it settle (initial value).
+     */
+    public synchronized void setDefaultNoOscillation(boolean noOscillation)
+    {
+        defNoOscillation = noOscillation;
+        if (!isActive()) turnPidCtrl.setNoOscillation(noOscillation);
+    }   //setDefaultNoOscillation
 
     /**
      * Configure the method of interpolating between waypoints. Methods ending with INV will favor the ending point.
@@ -671,9 +910,11 @@ public class TrcPurePursuitDrive
      * This method prepares the path for following. It applies motion profile if the parameters are provided, and
      * labels the waypoints with corresponding path indexes. For non-holonomic drive base, it also computes the
      * heading for each waypoint based on the relative angle from the start point to the end point of each path
-     * segment, since the robot heading must be pointing to the endpoint of the line segment. Note that the provided
-     * path is not modified. A new path is created if motion profile is applied or the drive base is non-holonomic.
-     * Otherwise, the provided path is returned as is.
+     * segment, since the robot heading must be pointing to the endpoint of the line segment. A new path is created if
+     * motion profile is applied. Otherwise, the provided path is changed and returned.
+     * <p>
+     * The start method does this for a path that isn't prepared. For a long path, call this before the match and give
+     * the result to PathParams.setPreparedPath, so that the start of the path has less to do.
      *
      * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
      * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
@@ -715,129 +956,69 @@ public class TrcPurePursuitDrive
             }
         }
 
-        tracer.traceDebug(instanceName, "Path=" + newPath.toAbsolute(referencePose));
         return newPath;
     }   //preparePath
 
     /**
-     * Start following the supplied path using a pure pursuit controller. The velocity must always be positive, and
-     * the path must start at (0,0). Heading is absolute and position is relative in the starting robot reference frame.
+     * This method starts driving a path. If the drive base is available to the owner, it replaces the path being
+     * driven, if there is one.
      *
-     * @param owner specifies the ID string of the caller requesting exclusive access.
-     * @param event When finished, signal this event.
-     * @param timeout Number of seconds after which to cancel this operation. 0.0 for no timeout.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param path The prepared path to follow. Must start at (0,0).
+     * @param params specifies the path and how to drive it. It can be used again for another start.
      */
-    public synchronized void start(
-        String owner, TrcEvent event, double timeout, TrcEvent.Callback waypointCallback, TrcPath path)
+    public synchronized void start(PathParams params)
     {
-        if (driveBase.validateOwnership(owner))
-        {
-            if (isActive())
-            {
-                // We successfully validated the ownership but PudrivrePursuit was active. It means somebody was doing
-                // PurePursuitDrive with no ownership. Let's cancel it before we take over.
-                cancel();
-            }
-
-            this.owner = owner;
-            this.onFinishedEvent = event;
-            if (onFinishedEvent != null)
-            {
-                onFinishedEvent.clear();
-            }
-            this.waypointCallback = waypointCallback;
-            if (waypointCallback != null)
-            {
-                this.waypointEvent = new TrcEvent(instanceName + ".waypointEvent");
-                this.waypointContext = new WaypointContext();
-            }
-
-            double currTime = TrcTimer.getCurrentTime();
-            timedOutTime = timeout == 0.0 ? Double.POSITIVE_INFINITY : currTime + timeout;
-
-            referencePose = driveBase.getFieldPosition();
-            pathIndex = 1;
-            targetVelocity = null;
-            nearStartPath = true;
-            nearEndPath = false;
-
-            xPosPidCtrl.reset();
-            xPosPidCtrl.startStallDetection();
-            if (yPosPidCtrl != null)
-            {
-                yPosPidCtrl.reset();
-                yPosPidCtrl.startStallDetection();
-            }
-            turnPidCtrl.reset();
-            turnPidCtrl.startStallDetection();
-            velPidCtrl.reset();
-            this.path = path;
-            performWaypointCallback(0, null);
-            // driveTaskObj.registerTask(TrcTaskMgr.TaskType.POST_PERIODIC_TASK);
-            driveTaskObj.registerTask(TrcTaskMgr.TaskType.OUTPUT_TASK);
-        }
-    }   //start
-
-    /**
-     * Start following the supplied path using a pure pursuit controller. The velocity must always be positive, and
-     * the path must start at (0,0). Heading is absolute and position is relative in the starting robot reference frame.
-     *
-     * @param owner specifies the ID string of the caller requesting exclusive access.
-     * @param event When finished, signal this event.
-     * @param timeout Number of seconds after which to cancel this operation. 0.0 for no timeout.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param path The path to follow. Must start at (0,0).
-     */
-    public synchronized void start(
-        String owner, TrcEvent event, double timeout, Double maxVel, Double maxAccel, Double maxDecel,
-        TrcEvent.Callback waypointCallback, TrcPath path)
-    {
-        if (path == null || path.getSize() == 0)
+        if (params.path == null && params.poses == null)
         {
             throw new IllegalArgumentException("Path cannot be null or empty!");
         }
 
-        if (driveBase.validateOwnership(owner))
+        if (driveBase.validateOwnership(params.owner))
         {
             if (isActive())
             {
-                // We successfully validated the ownership but PudrivrePursuit was active. It means somebody was doing
+                // We successfully validated the ownership but PurePursuit was active. It means somebody was doing
                 // PurePursuitDrive with no ownership. Let's cancel it before we take over.
-                cancel();
+                cancelPath();
             }
 
-            this.owner = owner;
-            this.onFinishedEvent = event;
+            referencePose = driveBase.getFieldPosition();
+            path = params.path;
+            if (path == null)
+            {
+                TrcPathBuilder pathBuilder = new TrcPathBuilder(referencePose, params.incrementalPath);
+
+                for (TrcPose2d pose: params.poses)
+                {
+                    pathBuilder.append(pose);
+                }
+                path = pathBuilder.toRelativeStartPath();
+            }
+
+            if (!params.pathPrepared)
+            {
+                path = params.useDefaultProfile?
+                    preparePath(maxVelocity, maxAcceleration, maxDeceleration, path):
+                    preparePath(params.maxVelocity, params.maxAcceleration, params.maxDeceleration, path);
+            }
+
+            owner = params.owner;
+            onFinishedEvent = params.completionEvent;
             if (onFinishedEvent != null)
             {
                 onFinishedEvent.clear();
             }
-            this.waypointCallback = waypointCallback;
+            waypointCallback = params.waypointCallback;
             if (waypointCallback != null)
             {
-                this.waypointEvent = new TrcEvent(instanceName + ".waypointEvent");
-                this.waypointContext = new WaypointContext();
+                waypointEvent = new TrcEvent(instanceName + ".waypointEvent");
+                waypointContext = new WaypointContext();
             }
-            // Label waypoints with corresponding path indexes.
-            TrcWaypoint[] waypoints = path.getAllWaypoints();
-            for (int i = 0; i < waypoints.length; i++)
-            {
-                waypoints[i].index = i;
-            }
+            moveOutputLimit = params.moveLimit != null? Math.abs(params.moveLimit): defMoveOutputLimit;
+            turnOutputLimit = params.turnLimit != null? Math.abs(params.turnLimit): defTurnOutputLimit;
+            turnPidCtrl.setNoOscillation(params.noOscillation != null? params.noOscillation: defNoOscillation);
+            timedOutTime = params.timeout == 0.0?
+                Double.POSITIVE_INFINITY: TrcTimer.getCurrentTime() + params.timeout;
 
-            TrcPath newPath =
-                maxVel != null && maxAccel != null && maxDecel != null?
-                    path.trapezoidVelocity(maxVel, maxAccel, maxDecel): path;
-
-            double currTime = TrcTimer.getCurrentTime();
-            timedOutTime = timeout == 0.0 ? Double.POSITIVE_INFINITY : currTime + timeout;
-
-            referencePose = driveBase.getFieldPosition();
             pathIndex = 1;
             targetVelocity = null;
             nearStartPath = true;
@@ -850,308 +1031,12 @@ public class TrcPurePursuitDrive
                 yPosPidCtrl.reset();
                 yPosPidCtrl.startStallDetection();
             }
-            else
-            {
-                //
-                // For non-holonomic drive base, the robot heading must be pointing to the endpoint of the line segment.
-                // So, we must ignore the provided startpoint heading and compute our own based on the startpoint
-                // heading and the relative angle of the startpoint from the endpoint.
-                //
-                for (int i = 0; i < newPath.getSize() - 1; i++)
-                {
-                    TrcWaypoint startPoint = newPath.getWaypoint(i);
-                    TrcWaypoint endPoint = newPath.getWaypoint(i + 1);
-                    startPoint.pose.angle = Math.toDegrees(Math.atan2(endPoint.pose.y - startPoint.pose.y,
-                                                                      endPoint.pose.x - startPoint.pose.x));
-                }
-            }
             turnPidCtrl.reset();
             turnPidCtrl.startStallDetection();
             velPidCtrl.reset();
-            this.path = newPath;
             performWaypointCallback(0, null);
-            // driveTaskObj.registerTask(TrcTaskMgr.TaskType.POST_PERIODIC_TASK);
             driveTaskObj.registerTask(TrcTaskMgr.TaskType.OUTPUT_TASK);
-            // tracer.traceDebug(instanceName, "Path=" + newPath.toAbsolute(referencePose));
         }
-    }   //start
-
-    /**
-     * Start following the supplied path using a pure pursuit controller. The velocity must always be positive, and
-     * the path must start at (0,0). Heading is absolute and position is relative in the starting robot reference frame.
-     *
-     * @param event When finished, signal this event.
-     * @param timeout Number of seconds after which to cancel this operation. 0.0 for no timeout.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param path The path to follow. Must start at (0,0).
-     */
-    public void start(
-        TrcEvent event, double timeout, Double maxVel, Double maxAccel, Double maxDecel,
-        TrcEvent.Callback waypointCallback, TrcPath path)
-    {
-        start(null, event, timeout, maxVel, maxAccel, maxDecel, waypointCallback, path);
-    }   //start
-
-    /**
-     * Start following the supplied path using a pure pursuit controller. The velocity must always be positive, and
-     * the path must start at (0,0). Heading is absolute and position is relative in the starting robot reference frame.
-     *
-     * @param event When finished, signal this event.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param path The path to follow. Must start at (0,0).
-     */
-    public void start(
-        TrcEvent event, Double maxVel, Double maxAccel, Double maxDecel, TrcEvent.Callback  waypointCallback,
-        TrcPath path)
-    {
-        start(null, event, 0.0, maxVel, maxAccel, maxDecel, waypointCallback, path);
-    }   //start
-
-    /**
-     * Start following the supplied path using a pure pursuit controller. The velocity must always be positive, and
-     * the path must start at (0,0). Heading is absolute and position is relative in the starting robot reference frame.
-     *
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param path The path to follow. Must start at (0,0).
-     */
-    public void start(
-        Double maxVel, Double maxAccel, Double maxDecel, TrcEvent.Callback  waypointCallback, TrcPath path)
-    {
-        start(null, null, 0.0, maxVel, maxAccel, maxDecel, waypointCallback, path);
-    }   //start
-
-    /**
-     * Start following the supplied path using a pure pursuit controller. The velocity must always be positive, and
-     * the path must start at (0,0). Heading is absolute and position is relative in the starting robot reference frame.
-     *
-     * @param owner specifies the ID string of the caller requesting exclusive access.
-     * @param event When finished, signal this event.
-     * @param timeout Number of seconds after which to cancel this operation. 0.0 for no timeout.
-     * @param path The path to follow. Must start at (0,0).
-     */
-    public void start(String owner, TrcEvent event, double timeout, TrcPath path)
-    {
-        start(owner, event, timeout, maxVelocity, maxAcceleration, maxDeceleration, null, path);
-    }   //start
-
-    /**
-     * Start following the supplied path using a pure pursuit controller. The velocity must always be positive, and
-     * the path must start at (0,0). Heading is absolute and position is relative in the starting robot reference frame.
-     *
-     * @param event When finished, signal this event.
-     * @param timeout Number of seconds after which to cancel this operation. 0.0 for no timeout.
-     * @param path The path to follow. Must start at (0,0).
-     */
-    public void start(TrcEvent event, double timeout, TrcPath path)
-    {
-        start(null, event, timeout, maxVelocity, maxAcceleration, maxDeceleration, null, path);
-    }   //start
-
-    /**
-     * Start following the supplied path using a pure pursuit controller. The velocity must always be positive, and
-     * the path must start at (0,0). Heading is absolute and position is relative in the starting robot reference frame.
-     *
-     * @param event When finished, signal this event.
-     * @param path The path to follow. Must start at (0,0).
-     */
-    public void start(TrcEvent event, TrcPath path)
-    {
-        start(null, event, 0.0, maxVelocity, maxAcceleration, maxDeceleration, null, path);
-    }   //start
-
-    /**
-     * Start following the supplied path using a pure pursuit controller. The velocity must always be positive, and
-     * the path must start at (0,0). Heading is absolute and position is relative in the starting robot reference frame.
-     *
-     * @param path The path to follow. Must start at (0,0).
-     */
-    public void start(TrcPath path)
-    {
-        start(null, null, 0.0, maxVelocity, maxAcceleration, maxDeceleration, null, path);
-    }   //start
-
-    /**
-     * This method starts the Pure Pursuit drive with the specified poses in the drive path.
-     *
-     * @param owner specifies the ID string of the caller requesting exclusive access.
-     * @param event When finished, signal this event.
-     * @param timeout specifies the maximum time allowed for this operation, 0.0 for no timeout.
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void start(
-        String owner, TrcEvent event, double timeout, boolean incrementalPath, Double maxVel, Double maxAccel,
-        Double maxDecel, TrcEvent.Callback  waypointCallback, TrcPose2d... poses)
-    {
-        TrcPathBuilder pathBuilder = new TrcPathBuilder(driveBase.getFieldPosition(), incrementalPath);
-
-        for (TrcPose2d pose: poses)
-        {
-            pathBuilder.append(pose);
-        }
-
-        start(owner, event, timeout, maxVel, maxAccel, maxDecel, waypointCallback, pathBuilder.toRelativeStartPath());
-    }   //start
-
-    /**
-     * This method starts the Pure Pursuit drive with the specified poses in the drive path.
-     *
-     * @param event When finished, signal this event.
-     * @param timeout specifies the maximum time allowed for this operation, 0.0 for no timeout.
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void start(
-        TrcEvent event, double timeout, boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel,
-        TrcEvent.Callback  waypointCallback, TrcPose2d... poses)
-    {
-        start(null, event, timeout, incrementalPath, maxVel, maxAccel, maxDecel, waypointCallback, poses);
-    }   //start
-
-    /**
-     * This method starts the Pure Pursuit drive with the specified poses read either from the built-in resources
-     * or from a file.
-     *
-     * @param event When finished, signal this event.
-     * @param timeout specifies the maximum time allowed for this operation, 0.0 for no timeout.
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param path specifies the file system path or resource name.
-     * @param loadFromResources specifies true if the data is from attached resources, false if from file system.
-     */
-    public void start(
-        TrcEvent event, double timeout, boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel,
-        TrcEvent.Callback  waypointCallback, String path, boolean loadFromResources)
-    {
-        start(null, event, timeout, incrementalPath, maxVel, maxAccel, maxDecel, waypointCallback,
-              TrcPose2d.loadPosesFromCsv(path, loadFromResources));
-    }   //start
-
-    /**
-     * This method starts the Pure Pursuit drive with the specified poses in the drive path.
-     *
-     * @param event When finished, signal this event.
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void start(
-        TrcEvent event, boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel,
-        TrcEvent.Callback  waypointCallback, TrcPose2d... poses)
-    {
-        start(null, event, 0.0, incrementalPath, maxVel, maxAccel, maxDecel, waypointCallback, poses);
-    }   //start
-
-    /**
-     * This method starts the Pure Pursuit drive with the specified poses in the drive path.
-     *
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param maxVel specifies the maximum velocity if applying trapezoid velocity profile, null if not.
-     * @param maxAccel specifies the maximum acceleration if applying trapezoid velocity profile, null if not.
-     * @param maxDecel specifies the maximum deceleration if applying trapezoid velocity profile, null if not.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void start(
-        boolean incrementalPath, Double maxVel, Double maxAccel, Double maxDecel,
-        TrcEvent.Callback  waypointCallback, TrcPose2d... poses)
-    {
-        start(null, null, 0.0, incrementalPath, maxVel, maxAccel, maxDecel, waypointCallback, poses);
-    }   //start
-
-    /**
-     * This method starts the Pure Pursuit drive with the specified poses in the drive path.
-     *
-     * @param owner specifies the ID string of the caller requesting exclusive access.
-     * @param event When finished, signal this event.
-     * @param timeout specifies the maximum time allowed for this operation, 0.0 for no timeout.
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void start(
-        String owner, TrcEvent event, double timeout, boolean incrementalPath, TrcEvent.Callback waypointCallback,
-        TrcPose2d... poses)
-    {
-        start(owner, event, timeout, incrementalPath, maxVelocity, maxAcceleration, maxDeceleration, waypointCallback,
-              poses);
-    }   //start
-
-    /**
-     * This method starts the Pure Pursuit drive with the specified poses in the drive path.
-     *
-     * @param event When finished, signal this event.
-     * @param timeout specifies the maximum time allowed for this operation, 0.0 for no timeout.
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void start(
-        TrcEvent event, double timeout, boolean incrementalPath, TrcEvent.Callback waypointCallback,
-        TrcPose2d... poses)
-    {
-        start(null, event, timeout, incrementalPath, maxVelocity, maxAcceleration, maxDeceleration, waypointCallback,
-              poses);
-    }   //start
-
-    /**
-     * This method starts the Pure Pursuit drive with the specified poses in the drive path.
-     *
-     * @param event When finished, signal this event.
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void start(
-        TrcEvent event, boolean incrementalPath, TrcEvent.Callback  waypointCallback, TrcPose2d... poses)
-    {
-        start(null, event, 0.0, incrementalPath, maxVelocity, maxAcceleration, maxDeceleration, waypointCallback,
-              poses);
-    }   //start
-
-    /**
-     * This method starts the Pure Pursuit drive with the specified poses in the drive path.
-     *
-     * @param incrementalPath specifies true if appending point is relative to the previous point in the path,
-     *        false if appending point is in the same reference frame as startingPose.
-     * @param waypointCallback specifies the method to call when reaching a waypoint, can be null if not provided.
-     * @param poses specifies an array of waypoint poses in the drive path.
-     */
-    public void start(boolean incrementalPath, TrcEvent.Callback  waypointCallback, TrcPose2d... poses)
-    {
-        start(null, null, 0.0, incrementalPath, maxVelocity, maxAcceleration, maxDeceleration, waypointCallback,
-              poses);
     }   //start
 
     /**
@@ -1174,23 +1059,31 @@ public class TrcPurePursuitDrive
     {
         if (isActive() && driveBase.validateOwnership(owner))
         {
-            stop();
-
-            if (onFinishedEvent != null)
-            {
-                onFinishedEvent.cancel();
-                onFinishedEvent = null;
-            }
-            //
-            // Either the path is done or canceled, call the event handler one last time with index -1 and be done.
-            //
-            if (waypointCallback != null)
-            {
-                performWaypointCallback(-1, null);
-                clearWaypointCallback();
-            }
+            cancelPath();
         }
     }   //cancel
+
+    /**
+     * This method cancels the active path following operation.
+     */
+    private void cancelPath()
+    {
+        stop();
+
+        if (onFinishedEvent != null)
+        {
+            onFinishedEvent.cancel();
+            onFinishedEvent = null;
+        }
+        //
+        // Either the path is done or canceled, call the event handler one last time with index -1 and be done.
+        //
+        if (waypointCallback != null)
+        {
+            performWaypointCallback(-1, null);
+            clearWaypointCallback();
+        }
+    }   //cancelPath
 
     /**
      * If the controller is currently active, cancel the path following operation. Otherwise, do nothing.
@@ -1211,6 +1104,8 @@ public class TrcPurePursuitDrive
         path = null;
         followingPointPose = null;
         owner = null;
+        // The output limits need nothing here, the next start sets them.
+        turnPidCtrl.setNoOscillation(defNoOscillation);
     }   //stop
 
     /**
@@ -1276,7 +1171,7 @@ public class TrcPurePursuitDrive
             xPosPower = TrcUtil.clipRange(xPosPower + velPower * Math.cos(theta), -moveOutputLimit, moveOutputLimit);
             yPosPower = yPosPidCtrl == null? 0.0:
                 TrcUtil.clipRange(yPosPower + velPower * Math.sin(theta), -moveOutputLimit, moveOutputLimit);
-            turnPower = TrcUtil.clipRange(turnPower, -rotOutputLimit, rotOutputLimit);
+            turnPower = TrcUtil.clipRange(turnPower, -turnOutputLimit, turnOutputLimit);
 
             tracer.traceDebug(
                 instanceName,
