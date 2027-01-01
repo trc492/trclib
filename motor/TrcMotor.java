@@ -23,6 +23,7 @@
 package trclib.motor;
 
 import java.util.ArrayList;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.DoubleSupplier;
 
@@ -593,6 +594,12 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     private boolean upperLimitSwitchEnabled = false;
     private Double softLowerLimit = null;   // in scaled units.
     private Double softUpperLimit = null;   // in scaled units.
+    private boolean softLimitsSwapped = false;
+    // True if the motor controller enforces the soft limits, false if this class does.
+    private boolean nativeSoftLimits = false;
+    // Soft limits the motor controller has, in sensor units.
+    private Double nativeRevSoftLimit = null;
+    private Double nativeFwdSoftLimit = null;
     private double sensorScale = 1.0;
     private double sensorOffset = 0.0;
     private double sensorZeroOffset = 0.0;
@@ -1274,7 +1281,9 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     }   //isUpperLimitSwitchActive
 
     /**
-     * This method sets the lower and upper soft position limits.
+     * This method sets the lower and upper soft position limits. The motor controller enforces them if it can, unless
+     * the motor has an external encoder, which the motor controller doesn't know. Otherwise, this class does. They
+     * stay right when the position sensor is reset, and they don't stop a zero calibration.
      *
      * @param lowerLimit specifies the position of the lower limit in scaled units, null to disable lower limit.
      * @param upperLimit specifies the position of the upper limit in scaled units, null to disable upper limit.
@@ -1283,35 +1292,92 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
      */
     public void setSoftPositionLimits(Double lowerLimit, Double upperLimit, boolean swapped)
     {
-        try
+        tracer.traceDebug(
+            instanceName, "setSoftLimits(lower=%f, upper=%f, swapped=%s)", lowerLimit, upperLimit, swapped);
+        softLowerLimit = lowerLimit;
+        softUpperLimit = upperLimit;
+        softLimitsSwapped = swapped;
+        nativeSoftLimits = false;
+        if (encoder == null)
         {
-            // If motor supports soft limits natively, it is using sensor units
-            // Convert the limits back to sensor units.
-            Double lowerLimitSensorUnits = lowerLimit != null? convertPositionToSensorUnits(lowerLimit): null;
-            Double upperLimitSensorUnits = upperLimit != null? convertPositionToSensorUnits(upperLimit): null;
-            if (swapped)
+            try
             {
-                setMotorRevSoftPositionLimit(upperLimitSensorUnits);
-                setMotorFwdSoftPositionLimit(lowerLimitSensorUnits);
+                setNativeSoftLimits(true, true);
+                nativeSoftLimits = true;
             }
-            else
+            catch (UnsupportedOperationException e)
             {
-                setMotorRevSoftPositionLimit(lowerLimitSensorUnits);
-                setMotorFwdSoftPositionLimit(upperLimitSensorUnits);
+                tracer.traceDebug(instanceName, "Motor controller does not support soft limits.");
             }
-            tracer.traceDebug(
-                instanceName, "setMotorSoftLimits(lowerSensorUnits=%f, upperSensorUnits=%f, swapped=%s",
-                lowerLimitSensorUnits, upperLimitSensorUnits, swapped);
-        }
-        catch (UnsupportedOperationException e)
-        {
-            // swapped is only applicable for motor native softe limits.
-            tracer.traceDebug(
-                instanceName, "setSoftLimits(lower=%f, upper=%f", lowerLimit, upperLimit);
-            softLowerLimit = lowerLimit;
-            softUpperLimit = upperLimit;
         }
     }   //setSoftPositionLimits
+
+    /**
+     * This method gives the soft position limits to the motor controller. They are in sensor units there, so this must
+     * be done again when the position sensor is reset.
+     *
+     * @param enabled specifies true to set the limits, false to turn them off.
+     * @param always specifies true to send them always, false to send them only if they have changed.
+     */
+    private void setNativeSoftLimits(boolean enabled, boolean always)
+    {
+        Double lowerLimit =
+            enabled && softLowerLimit != null? (Double) convertPositionToSensorUnits(softLowerLimit): null;
+        Double upperLimit =
+            enabled && softUpperLimit != null? (Double) convertPositionToSensorUnits(softUpperLimit): null;
+        Double revLimit = softLimitsSwapped? upperLimit: lowerLimit;
+        Double fwdLimit = softLimitsSwapped? lowerLimit: upperLimit;
+
+        if (always || !Objects.equals(revLimit, nativeRevSoftLimit))
+        {
+            setMotorRevSoftPositionLimit(revLimit);
+            nativeRevSoftLimit = revLimit;
+        }
+
+        if (always || !Objects.equals(fwdLimit, nativeFwdSoftLimit))
+        {
+            setMotorFwdSoftPositionLimit(fwdLimit);
+            nativeFwdSoftLimit = fwdLimit;
+        }
+    }   //setNativeSoftLimits
+
+    /**
+     * This method updates the soft position limits of the motor controller after the position sensor was reset.
+     */
+    private void updateNativeSoftLimits()
+    {
+        if (nativeSoftLimits)
+        {
+            setNativeSoftLimits(true, false);
+        }
+    }   //updateNativeSoftLimits
+
+    /**
+     * This method checks if a limit switch stops the motor from turning in the direction of the given power. A limit
+     * switch wired to the motor controller is not checked here, the motor controller does it.
+     *
+     * @param power specifies the motor power.
+     * @return true if the motor must not turn in this direction, false otherwise.
+     */
+    private boolean isStoppedByLimitSwitch(double power)
+    {
+        return power < 0.0 && lowerLimitSwitch != null && lowerLimitSwitchEnabled && lowerLimitSwitch.isActive() ||
+               power > 0.0 && upperLimitSwitch != null && upperLimitSwitchEnabled && upperLimitSwitch.isActive();
+    }   //isStoppedByLimitSwitch
+
+    /**
+     * This method checks if a soft position limit stops the motor from turning in the direction of the given power.
+     * It is not checked here if the motor controller does it.
+     *
+     * @param power specifies the motor power.
+     * @return true if the motor must not turn in this direction, false otherwise.
+     */
+    private boolean isStoppedBySoftLimit(double power)
+    {
+        return !nativeSoftLimits &&
+               (power < 0.0 && softLowerLimit != null && getPosition() <= softLowerLimit ||
+                power > 0.0 && softUpperLimit != null && getPosition() >= softUpperLimit);
+    }   //isStoppedBySoftLimit
 
     /**
      * This method inverts the position sensor direction. This may be rare but there are scenarios where the motor
@@ -1366,6 +1432,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         else
         {
             setMotorSensorScaleAndOffset(scale, offset, zeroOffset);
+            updateNativeSoftLimits();
         }
     }   //setPositionSensorScaleAndOffset
 
@@ -1655,6 +1722,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         else
         {
             zeroPosition = getControllerPosition(false) + sensorOffset - position;
+            updateNativeSoftLimits();
         }
 
         if (odometryEnabled)
@@ -1699,6 +1767,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             {
                 zeroPosition = getControllerPosition(false) - position*sensorScale;
             }
+            updateNativeSoftLimits();
         }
     }   //resetPosition
 
@@ -2054,6 +2123,11 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
 
         synchronized (taskParams)
         {
+            if (taskParams.calibrating)
+            {
+                // Zero calibration turned them off.
+                updateNativeSoftLimits();
+            }
             taskParams.calibrating = false;
             taskParams.zeroCalTimeout = 0.0;
             taskParams.zeroCalExpiredTime = null;
@@ -2319,25 +2393,9 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             {
                 value = voltageCompensation(value);
             }
-            // Perform hardware limit switch check.
-            // If motor controller supports hardware limit switches, both lowerLimitSwitch and upperLimitSwitch should
-            // be null and therefore a no-op.
-            if (value < 0.0 && lowerLimitSwitch != null && lowerLimitSwitchEnabled && lowerLimitSwitch.isActive() ||
-                value > 0.0 && upperLimitSwitch != null && upperLimitSwitchEnabled && upperLimitSwitch.isActive())
+            if (isStoppedByLimitSwitch(value) || isStoppedBySoftLimit(value))
             {
                 value = 0.0;
-            }
-            // Perform soft limit check.
-            // If motor controller supports soft limits, softLowerLimit and softUpperLimit will be null and therefore
-            // a no-op.
-            if (softLowerLimit != null || softUpperLimit != null)
-            {
-                double currPos = getPosition();
-                if (value < 0.0 && softLowerLimit != null && currPos <= softLowerLimit ||
-                    value > 0.0 && softUpperLimit != null && currPos >= softUpperLimit)
-                {
-                    value = 0.0;
-                }
             }
 
             // Hold target for velocity and current control modes.
@@ -2631,10 +2689,10 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                 stopIt = true;
             }
             // Perform soft limit check.
-            // If motor controller supports soft limits, softLowerLimit and softUpperLimit will be null and therefore
-            // a no-op.
-            if (!stopIt && (softLowerLimit != null && position < softLowerLimit ||
-                            softUpperLimit != null && position > softUpperLimit))
+            // If the motor controller enforces the soft limits, it stops the motor there.
+            if (!stopIt && !nativeSoftLimits &&
+                (softLowerLimit != null && position < softLowerLimit ||
+                 softUpperLimit != null && position > softUpperLimit))
             {
                 stopIt = true;
             }
@@ -3757,7 +3815,15 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                 // Do stall detection.
                 taskParams.stalled = isMotorStalled(currMotorPower);
                 currMotorPower = checkStallReset(currMotorPower);
-                if (taskParams.currControlMode != ControlMode.Power)
+                if (taskParams.currControlMode == ControlMode.Power)
+                {
+                    if (isStoppedByLimitSwitch(currMotorPower) || isStoppedBySoftLimit(currMotorPower))
+                    {
+                        // The motor has reached a limit while running with constant power.
+                        setControllerMotorPower(0.0, true, true);
+                    }
+                }
+                else
                 {
                     // Closed-loop control modes.
                     expired = taskParams.timeout > 0.0 && TrcTimer.getCurrentTime() >= taskParams.timeout;
@@ -3856,8 +3922,8 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                                 taskParams.softwarePidCtrl.printPidInfo(tracer, verbosePidInfo, battery);
                             }
                             // Software PID control sets motor power but control mode is not Power, so don't
-                            // overwrite it.
-                            setControllerMotorPower(power, false, true);
+                            // overwrite it. Soft limits don't matter here, the target is within them.
+                            setControllerMotorPower(isStoppedByLimitSwitch(power)? 0.0: power, false, true);
                         }
                     }
                     else
@@ -4147,6 +4213,12 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             cancelTask(false);
             synchronized (taskParams)
             {
+                if (nativeSoftLimits)
+                {
+                    // The position is not known yet, so the limits may be anywhere. Resetting the position at the end
+                    // turns them on again.
+                    setNativeSoftLimits(false, false);
+                }
                 taskParams.calPower = calPower;
                 taskParams.notifyEvent = completionEvent;
                 taskParams.zeroCalTimeout = timeout;

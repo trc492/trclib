@@ -86,7 +86,7 @@ public class TrcAbsoluteEncoder extends TrcWrapValueConverter implements TrcEnco
     @Override
     public double getScaledPosition()
     {
-        return sign * (((isTaskEnabled()? getContinuousValue(): getRawPosition()) - zeroOffset) * scale + offset);
+        return sign * ((isTaskEnabled()? getContinuousValue(): getRawPosition()) - zeroOffset) * scale + offset;
     }   //getScaledPosition
 
     /**
@@ -104,7 +104,7 @@ public class TrcAbsoluteEncoder extends TrcWrapValueConverter implements TrcEnco
             throw new IllegalStateException(instanceName + ": syncPosition needs the converter task.");
         }
         // Inverse of getScaledPosition.
-        syncContinuousValue((sign*scaledPosition - offset)/scale + zeroOffset);
+        syncContinuousValue(sign*(scaledPosition - offset)/scale + zeroOffset);
     }   //syncPosition
 
     /**

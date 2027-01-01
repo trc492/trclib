@@ -32,6 +32,7 @@ public class TrcSimEncoder implements TrcEncoder
 {
     private final String instanceName;
     private final TrcSimMechanism mechanism;
+    private final double unitsPerRotation;
     private final double mountOffset;
     private double resetOffset = 0.0;
     private boolean inverted = false;
@@ -48,8 +49,24 @@ public class TrcSimEncoder implements TrcEncoder
      */
     public TrcSimEncoder(String instanceName, TrcSimMechanism mechanism, double mountOffset)
     {
+        this(instanceName, mechanism, 360.0, mountOffset);
+    }   //TrcSimEncoder
+
+    /**
+     * Constructor: Creates an instance of the object.
+     *
+     * @param instanceName specifies the instance name.
+     * @param mechanism specifies the mechanism the encoder is mounted on.
+     * @param unitsPerRotation specifies how far the mechanism moves in one turn of the encoder, in the unit of its
+     *        position.
+     * @param mountOffset specifies the reading in rotations when the mechanism is at position 0.
+     */
+    public TrcSimEncoder(
+        String instanceName, TrcSimMechanism mechanism, double unitsPerRotation, double mountOffset)
+    {
         this.instanceName = instanceName;
         this.mechanism = mechanism;
+        this.unitsPerRotation = unitsPerRotation;
         this.mountOffset = mountOffset;
     }   //TrcSimEncoder
 
@@ -87,7 +104,7 @@ public class TrcSimEncoder implements TrcEncoder
     @Override
     public double getRawPosition()
     {
-        return mechanism.getPosition()/360.0 + mountOffset + resetOffset;
+        return mechanism.getPosition()/unitsPerRotation + mountOffset + resetOffset;
     }   //getRawPosition
 
     /**
@@ -109,7 +126,7 @@ public class TrcSimEncoder implements TrcEncoder
     @Override
     public double getRawVelocity()
     {
-        return mechanism.getVelocity()/360.0;
+        return mechanism.getVelocity()/unitsPerRotation;
     }   //getRawVelocity
 
     /**

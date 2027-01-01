@@ -50,7 +50,7 @@ import trclib.subsystem.TrcSubsystem;
  * </ul>
  * Sticks: registerAnalogControl sends the values of one or more analog controls to an analog action of a subsystem on
  * every slow loop. Like a button, it can have two actions, one while AltFunc is held and one while it isn't (e.g.
- * moving an elevator with and without position limits). When AltFunc changes, the action that loses the controls gets
+ * moving an elevator with and without PID control). When AltFunc changes, the action that loses the controls gets
  * zeros.
  * <p>
  * In a profile that is a copy of another one, the first registration with a button replaces what was copied for it,
