@@ -581,10 +581,8 @@ public class TrcSimMotor extends TrcMotor
                         (positionError - prevPositionError)/TrcSimulator.STEP_TIME:
                         velocitySetPoint - mechanism.getMotorVelocity();
                 prevPositionError = positionError;
-                // Our TalonFX class makes kS follow the position error if there is no motion profile.
-                double staticDirection =
-                    controllerType == ControllerType.SparkMax || motionProfile != null?
-                        velocitySetPoint: positionError;
+                // kS follows the position error if there is no motion profile.
+                double staticDirection = motionProfile != null? velocitySetPoint: positionError;
                 voltage =
                     calculatePid(positionGains, positionError, errorRate)*pidToVoltage +
                     calculateFeedForward(
