@@ -22,6 +22,7 @@
 
 package trclib.robotcore;
 
+import org.wpilib.command3.Scheduler;
 import org.wpilib.driverstation.Alliance;
 import org.wpilib.driverstation.MatchState;
 import org.wpilib.driverstation.MatchType;
@@ -62,8 +63,9 @@ import trclib.timer.TrcTimer;
  * <b>Main loop.</b> WPILib owns the main loop, which runs at a fixed period. This class runs the TRC framework inside
  * it: the tasks registered with TrcTaskMgr, the event callbacks and the robot mode objects (see setupRobotModes). Each
  * robot mode object is published to the Driver Station as an opmode. Order of a loop: PRE_PERIODIC tasks, event
- * callbacks, robotModePeriodic, the robot mode's periodic, POST_PERIODIC tasks. On a mode change, before the loop: STOP
- * tasks, stopMode, robotStopMode of the previous mode, then robotStartMode, startMode, START tasks of the new mode.
+ * callbacks, robotModePeriodic, the robot mode's periodic, the scheduler of WPILib's Commands v3, POST_PERIODIC tasks.
+ * On a mode change, before the loop: STOP tasks, stopMode, robotStopMode of the previous mode, then robotStartMode,
+ * startMode, START tasks of the new mode.
  * <p>
  * <b>Housekeeping.</b> The trace and data logs of each robot mode, the odometry start/stop, keeping the robot pose from
  * Autonomous for TeleOp, canceling and zero calibrating all subsystems, and converting field poses to the robot's
@@ -964,10 +966,17 @@ public abstract class TrcRobot extends OpModeRobot
     {
         loopBegun = false;
         //
+        // Commands v3. The scheduler must only be used on the main robot thread. It runs before the POST_PERIODIC
+        // tasks, so CmdCoroutine finds out in the same loop that its command is done.
+        //
+        long startNanoTime = TrcTimer.getNanoTime();
+        Scheduler.getDefault().run();
+        robotMainLoopProfiler.recordProfilePointElapsedTime("CommandScheduler", startNanoTime, true);
+        //
         // PostPeriodic.
         //
         globalTracer.traceDebug(moduleName, "Running postPeriodicTask.");
-        long startNanoTime = TrcTimer.getNanoTime();
+        startNanoTime = TrcTimer.getNanoTime();
         TrcTaskMgr.executeTaskType(TrcTaskMgr.TaskType.POST_PERIODIC_TASK, currMode, slowPeriodicLoop);
         robotMainLoopProfiler.recordProfilePointElapsedTime("PostPeriodicTask", startNanoTime, true);
 
@@ -1332,18 +1341,25 @@ public abstract class TrcRobot extends OpModeRobot
         globalTracer.traceInfo(moduleName, "Cancel all operations.");
         // Commands and auto tasks first: they are using the drive base and the subsystems.
         TrcCommand.cancelAll();
+        Scheduler.getDefault().cancelAll();
         TrcAutoTask.cancelAllTasks();
         cancelDriveBase();
         TrcSubsystem.cancelAll();
     }   //cancelAll
 
     /**
-     * This method is called by cancelAll to cancel the drive base. Override it if there is more to cancel (e.g. PID
-     * drive and Pure Pursuit drive).
+     * This method is called by cancelAll to cancel the drive base. It also cancels the path follower that is driving a
+     * path. Override it if there is more to cancel (e.g. PID drive).
      */
     protected void cancelDriveBase()
     {
-        if (driveBase != null) driveBase.stop();
+        if (driveBase != null)
+        {
+            // Whoever owns the drive base. The path follower stops the drive base by itself and may release it.
+            String owner = driveBase.getCurrentOwner();
+            driveBase.stop(owner);
+            driveBase.cancelPathFollower(owner);
+        }
     }   //cancelDriveBase
 
     /**

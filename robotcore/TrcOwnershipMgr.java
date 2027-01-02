@@ -23,6 +23,7 @@
 package trclib.robotcore;
 
 import java.util.HashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * This class implements the Exclusive Ownership Manager. The Exclusive Ownership Manager is a singleton. Only one
@@ -36,6 +37,91 @@ public class TrcOwnershipMgr
     private static final String moduleName = TrcOwnershipMgr.class.getSimpleName();
     private final static TrcOwnershipMgr instance = new TrcOwnershipMgr();
     private final HashMap<TrcExclusiveSubsystem, String> ownershipMap;
+    // The operations that acquired the ownership on behalf of their owners and release it at their end.
+    private final HashMap<TrcExclusiveSubsystem, OperationEvent> operationMap;
+
+    /**
+     * This class implements the event of an operation that acquired the ownership on behalf of its owner. Signaling or
+     * canceling it releases the ownership right away, then it does the same to the completion event of the owner.
+     */
+    private static class OperationEvent extends TrcEvent
+    {
+        private final TrcExclusiveSubsystem subsystem;
+        private final TrcEvent completionEvent;
+        private final AtomicBoolean ended = new AtomicBoolean(false);
+
+        /**
+         * Constructor: Creates an instance of the object.
+         *
+         * @param subsystem specifies the subsystem that the operation controls.
+         * @param completionEvent specifies the event to signal when the operation has ended, can be null if not
+         *        provided.
+         */
+        OperationEvent(TrcExclusiveSubsystem subsystem, TrcEvent completionEvent)
+        {
+            super(subsystem + ".releaseOwnership");
+            this.subsystem = subsystem;
+            this.completionEvent = completionEvent;
+        }   //OperationEvent
+
+        /**
+         * This method is called when the operation is completed.
+         */
+        @Override
+        public void signal()
+        {
+            super.signal();
+            end();
+        }   //signal
+
+        /**
+         * This method is called when the operation is canceled.
+         */
+        @Override
+        public void cancel()
+        {
+            super.cancel();
+            end();
+        }   //cancel
+
+        /**
+         * This method releases the ownership, if the operation still has it, and notifies the owner.
+         */
+        private void end()
+        {
+            if (!ended.getAndSet(true))
+            {
+                instance.endOperation(this);
+                if (completionEvent != null)
+                {
+                    if (isSignaled())
+                    {
+                        completionEvent.signal();
+                    }
+                    else
+                    {
+                        completionEvent.cancel();
+                    }
+                }
+            }
+        }   //end
+
+        /**
+         * This method is called when a new operation has taken over the ownership. The owner is told that this one is
+         * canceled, except if the new operation uses the same completion event.
+         *
+         * @param newCompletionEvent specifies the completion event of the new operation, can be null if not provided.
+         */
+        private void replaced(TrcEvent newCompletionEvent)
+        {
+            if (completionEvent != null && completionEvent == newCompletionEvent)
+            {
+                ended.set(true);
+            }
+            cancel();
+        }   //replaced
+
+    }   //class OperationEvent
 
     /**
      * This method is called to get the instance of the Ownership manager.
@@ -53,6 +139,7 @@ public class TrcOwnershipMgr
     private TrcOwnershipMgr()
     {
         ownershipMap = new HashMap<>();
+        operationMap = new HashMap<>();
     }   //TrcOwnershipManager
 
     /**
@@ -113,7 +200,8 @@ public class TrcOwnershipMgr
     }   //validateOnwership
 
     /**
-     * This method acquires exclusive ownership of the subsystem if it's not already owned by somebody else.
+     * This method acquires exclusive ownership of the subsystem if it's not already owned by somebody else. If an
+     * operation acquired it on behalf of this owner, the operation doesn't release it at its end anymore.
      *
      * @param owner specifies the ID string of the caller requesting ownership.
      * @param subsystem specifies the subsystem to acquire its ownership.
@@ -131,6 +219,7 @@ public class TrcOwnershipMgr
         }
         else if (currOwner.equals(owner))
         {
+            operationMap.remove(subsystem);
             success = true;
         }
 
@@ -150,20 +239,76 @@ public class TrcOwnershipMgr
         if (owner != null && owner.equals(ownershipMap.get(subsystem)))
         {
             ownershipMap.remove(subsystem);
+            operationMap.remove(subsystem);
             return true;
         }
         return false;
     }   //releaseOwnership
 
     /**
-     * This method releases exclusive ownership of the subsystem regardless who owns it.
+     * This method releases exclusive ownership of the subsystem regardless who owns it. If an operation acquired it on
+     * behalf of its owner, the event of the operation is canceled.
      *
      * @param subsystem specifies the subsystem to release its ownership.
      * @return true if successfully releasing ownership, false if no owner.
      */
     public synchronized boolean cancelOwnership(TrcExclusiveSubsystem subsystem)
     {
-        return ownershipMap.remove(subsystem) != null;
+        boolean success = ownershipMap.remove(subsystem) != null;
+        OperationEvent operationEvent = operationMap.remove(subsystem);
+
+        if (operationEvent != null)
+        {
+            operationEvent.cancel();
+        }
+
+        return success;
     }   //cancelOwnership
+
+    /**
+     * This method acquires the ownership of the subsystem for an operation on behalf of its owner. If a previous
+     * operation did this for the same owner and is still running, the new one takes over the ownership.
+     *
+     * @param owner specifies the ID string of the caller that started the operation.
+     * @param subsystem specifies the subsystem to acquire its ownership.
+     * @param completionEvent specifies the event to signal when the operation has ended, can be null if not provided.
+     * @param takeOver specifies true to take over the ownership from a previous operation, false otherwise.
+     * @return event that the operation must signal or cancel at its end, null if the ownership was not acquired: the
+     *         owner has acquired it by itself or somebody else has it.
+     */
+    synchronized TrcEvent acquireOwnershipForOperation(
+        String owner, TrcExclusiveSubsystem subsystem, TrcEvent completionEvent, boolean takeOver)
+    {
+        OperationEvent operationEvent = null;
+        OperationEvent prevOperationEvent = operationMap.get(subsystem);
+        String currOwner = ownershipMap.get(subsystem);
+
+        if (currOwner == null || takeOver && prevOperationEvent != null && currOwner.equals(owner))
+        {
+            operationEvent = new OperationEvent(subsystem, completionEvent);
+            ownershipMap.put(subsystem, owner);
+            operationMap.put(subsystem, operationEvent);
+            if (prevOperationEvent != null)
+            {
+                prevOperationEvent.replaced(completionEvent);
+            }
+        }
+
+        return operationEvent;
+    }   //acquireOwnershipForOperation
+
+    /**
+     * This method releases the ownership that an operation acquired on behalf of its owner, if it still has it.
+     *
+     * @param operationEvent specifies the event of the operation that has ended.
+     */
+    private synchronized void endOperation(OperationEvent operationEvent)
+    {
+        if (operationMap.get(operationEvent.subsystem) == operationEvent)
+        {
+            operationMap.remove(operationEvent.subsystem);
+            ownershipMap.remove(operationEvent.subsystem);
+        }
+    }   //endOperation
 
 }   //class TrcOwnershipMgr

@@ -30,27 +30,6 @@ package trclib.robotcore;
 public interface TrcExclusiveSubsystem
 {
     /**
-     * This class encapsulates all the parameters required to acquire and release exclusive ownership for the
-     * operation.
-     */
-    class OwnershipParams
-    {
-        String owner;
-        TrcEvent completionEvent;
-        TrcEvent releaseOwnershipEvent;
-        TrcDbgTrace msgTracer;
-
-        OwnershipParams(String owner, TrcEvent completionEvent, TrcEvent releaseOwnershipEvent, TrcDbgTrace msgTracer)
-        {
-            this.owner = owner;
-            this.completionEvent = completionEvent;
-            this.releaseOwnershipEvent = releaseOwnershipEvent;
-            this.msgTracer = msgTracer;
-        }   //OwnershipParams
-
-    }   // class OwnershipParams
-
-    /**
      * This method checks if the caller has exclusive ownership of the subsystem. For backward compatibility with
      * older code that's not aware of subsystem exclusive ownership, the owner parameter can be null. If the
      * subsystem has no owner currently and the caller is not aware of exclusive ownership, the caller is considered
@@ -127,76 +106,58 @@ public interface TrcExclusiveSubsystem
     }   //cancelExclusiveAccess
 
     /**
-     * This method acquires exclusive access to the subsystem for the specified owner if the owner did not already
-     * have ownership. If successfully acquired exclusive access, it will return an event that the owner must signal
-     * when exclusive access is no longer needed. At that time, the exclusive access will be released for the owner.
+     * This method acquires exclusive access to the subsystem for an operation on behalf of its owner, if the owner did
+     * not acquire it by itself. The operation must signal or cancel the returned event at its end, instead of the
+     * completion event of the owner. This releases the exclusive access first and then signals or cancels the
+     * completion event.
+     * <p>
+     * If the owner starts another operation while one that did this is still running, the new operation takes over the
+     * exclusive access. The completion event of the old one is canceled, except if both use the same event.
      *
      * @param owner specifies the owner who wishes to acquire exclusive access, can be null if not requiring
      *        exclusive access in which case this call is a no-op.
-     * @param completionEvent specifies the original event that will be signaled when the operation is completed.
-     *        This event will be signaled for the owner when the exclusive access is released.
-     * @return release ownership event that the caller must signal when exclusive access is no longer needed.
-     *         Typically, it replaces the original completion event of the operation so that when the operation
-     *         is completed, the caller will signal this event to release the exclusive access and it will then
-     *         signal the original completion event for the caller.
+     * @param completionEvent specifies the original event that will be signaled when the operation is completed, can
+     *        be null if not provided.
+     * @param takeOver specifies true if the operation has an end. Specifies false if it doesn't (e.g. running a motor
+     *        with constant power): it doesn't take over the exclusive access from the operation it replaces, because
+     *        nothing would release it.
+     * @param msgTracer specifies the tracer to log that the exclusive access was acquired, can be null if not provided.
+     * @return event that the operation must signal or cancel at its end, null if the exclusive access was not
+     *         acquired. In this case, the operation uses the original completion event.
      */
-    default TrcEvent acquireOwnership(String owner, TrcEvent completionEvent, TrcDbgTrace msgTracer)
+    default TrcEvent acquireOwnership(
+        String owner, TrcEvent completionEvent, boolean takeOver, TrcDbgTrace msgTracer)
     {
         TrcEvent releaseOwnershipEvent = null;
 
-        // Caller specifies an owner but has not acquired ownership, let's acquire ownership on its behalf.
-        if (owner != null && !hasOwnership(owner) && acquireExclusiveAccess(owner))
+        if (owner != null)
         {
-            if (msgTracer != null)
+            releaseOwnershipEvent = TrcOwnershipMgr.getInstance().acquireOwnershipForOperation(
+                owner, this, completionEvent, takeOver);
+            if (releaseOwnershipEvent != null && msgTracer != null)
             {
                 msgTracer.traceInfo(this.toString(), "Acquired ownership on behalf of " + owner);
             }
-            releaseOwnershipEvent = new TrcEvent(this + ".releaseOwnership");
-            OwnershipParams ownershipParams = new OwnershipParams(
-                owner, completionEvent, releaseOwnershipEvent, msgTracer);
-            releaseOwnershipEvent.setCallback(this::releaseOwnership, ownershipParams);
         }
 
         return releaseOwnershipEvent;
     }   //acquireOwnership
 
     /**
-     * This method is an event callback to release exclusive ownership after the operation is completed or canceled.
-     * It will also signal the original completion event for the owner.
+     * This method acquires exclusive access to the subsystem for an operation that has an end, on behalf of its owner
+     * (see acquireOwnership with takeOver).
      *
-     * @param context specifies the releaseOwnership parameters.
-     * @param canceled not used.
+     * @param owner specifies the owner who wishes to acquire exclusive access, can be null if not requiring
+     *        exclusive access in which case this call is a no-op.
+     * @param completionEvent specifies the original event that will be signaled when the operation is completed, can
+     *        be null if not provided.
+     * @param msgTracer specifies the tracer to log that the exclusive access was acquired, can be null if not provided.
+     * @return event that the operation must signal or cancel at its end, null if the exclusive access was not
+     *         acquired. In this case, the operation uses the original completion event.
      */
-    default void releaseOwnership(Object context, boolean canceled)
+    default TrcEvent acquireOwnership(String owner, TrcEvent completionEvent, TrcDbgTrace msgTracer)
     {
-        OwnershipParams ownershipParams = (OwnershipParams) context;
-
-        releaseExclusiveAccess(ownershipParams.owner);
-        if (ownershipParams.msgTracer != null)
-        {
-            ownershipParams.msgTracer.traceInfo(
-                this.toString(), "Released ownership on behalf of " + ownershipParams.owner);
-        }
-
-        if (ownershipParams.completionEvent != null)
-        {
-            if (ownershipParams.releaseOwnershipEvent.isSignaled())
-            {
-                // Operation was completed successfully, indicate so in the completion event.
-                ownershipParams.completionEvent.signal();
-            }
-            else
-            {
-                // Operation was canceled, indicate so in the completion event.
-                ownershipParams.completionEvent.cancel();
-            }
-
-            if (ownershipParams.msgTracer != null)
-            {
-                ownershipParams.msgTracer.traceInfo(
-                    this.toString(), "Signal completion event " + ownershipParams.completionEvent);
-            }
-        }
-    }   //releaseOwnership
+        return acquireOwnership(owner, completionEvent, true, msgTracer);
+    }   //acquireOwnership
 
 }   //interface TrcExclusiveSubsystem

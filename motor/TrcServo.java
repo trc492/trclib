@@ -389,50 +389,46 @@ public abstract class TrcServo implements TrcExclusiveSubsystem
     }   //follow
 
     /**
-     * This method finishes previous servo operation if applicable.
+     * This method finishes previous servo operation if applicable. The caller must have checked the ownership.
      *
-     * @param owner specifies the owner ID to check if the caller has ownership of the subsystem.
      * @param canceled specifies true if the operation was canceled.
      */
-    private void finish(String owner, boolean canceled)
+    private void finish(boolean canceled)
     {
         tracer.traceDebug(
             instanceName,
-            "owner=" + owner +
-            ", canceled=" + canceled +
+            "canceled=" + canceled +
             ", actionParams=" + actionParams +
             ", taskEnabled=" + isTaskEnabled());
-        if (validateOwnership(owner))
+        synchronized (actionParams)
         {
-            synchronized (actionParams)
+            if (canceled)
             {
-                if (actionParams.actionType != null)
+                // The timer may still have the event of a move that was performed already.
+                timer.cancel();
+            }
+
+            if (actionParams.actionType != null)
+            {
+                if (isTaskEnabled())
+                {
+                    setTaskEnabled(false);
+                }
+
+                if (actionParams.completionEvent != null)
                 {
                     if (canceled)
                     {
-                        timer.cancel();
+                        actionParams.completionEvent.cancel();
                     }
-
-                    if (isTaskEnabled())
+                    else
                     {
-                        setTaskEnabled(false);
+                        actionParams.completionEvent.signal();
                     }
-
-                    if (actionParams.completionEvent != null)
-                    {
-                        if (canceled)
-                        {
-                            actionParams.completionEvent.cancel();
-                        }
-                        else
-                        {
-                            actionParams.completionEvent.signal();
-                        }
-                        actionParams.completionEvent = null;
-                    }
-
-                    actionParams.actionType = null;
+                    actionParams.completionEvent = null;
                 }
+
+                actionParams.actionType = null;
             }
         }
     }   //finish
@@ -444,7 +440,10 @@ public abstract class TrcServo implements TrcExclusiveSubsystem
      */
     public void cancel(String owner)
     {
-        finish(owner, true);
+        if (validateOwnership(owner))
+        {
+            finish(true);
+        }
     }   //cancel
 
     /**
@@ -452,7 +451,7 @@ public abstract class TrcServo implements TrcExclusiveSubsystem
      */
     public void cancel()
     {
-        finish(null, true);
+        cancel(null);
     }   //cancel
 
     /**
@@ -512,7 +511,7 @@ public abstract class TrcServo implements TrcExclusiveSubsystem
                 // SetPower will take care of cleaning up itself.
                 if (actionParams.actionType == ActionType.SetPosition)
                 {
-                    finish(null, false);
+                    finish(false);
                 }
             }
         }
@@ -556,7 +555,12 @@ public abstract class TrcServo implements TrcExclusiveSubsystem
 
         if (validateOwnership(owner))
         {
-            finish(owner, true);
+            finish(true);
+            // Canceling the previous operation also canceled the event if it is the same one.
+            if (completionEvent != null)
+            {
+                completionEvent.clear();
+            }
             actionParams.setPositionParams(position, completionEvent, timeout);
             if (delay > 0.0)
             {
@@ -676,12 +680,17 @@ public abstract class TrcServo implements TrcExclusiveSubsystem
             completionEvent.clear();
         }
 
-        finish(owner, true);
         TrcEvent releaseOwnershipEvent = acquireOwnership(owner, completionEvent, tracer);
         if (releaseOwnershipEvent != null) completionEvent = releaseOwnershipEvent;
 
         if (validateOwnership(owner))
         {
+            finish(true);
+            // Canceling the previous operation also canceled the event if it is the same one.
+            if (completionEvent != null)
+            {
+                completionEvent.clear();
+            }
             actionParams.setPositionWithStepRateParams(position, stepRate, completionEvent);
             if (delay > 0.0)
             {
@@ -765,7 +774,7 @@ public abstract class TrcServo implements TrcExclusiveSubsystem
                 else
                 {
                     // We are stopping.
-                    finish(null, false);
+                    finish(false);
                 }
                 currPower = actionParams.power;
                 tracer.traceDebug(instanceName, "actionParams=" + actionParams + ", taskEnabled=" + isTaskEnabled());
@@ -943,7 +952,7 @@ public abstract class TrcServo implements TrcExclusiveSubsystem
                 //
                 // We have reached target, we are done.
                 //
-                finish(null, false);
+                finish(false);
                 onTarget = true;
             }
 

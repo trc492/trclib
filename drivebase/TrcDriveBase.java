@@ -39,6 +39,7 @@ import trclib.controller.TrcPidController;
 import trclib.dataprocessor.TrcUtil;
 import trclib.motor.TrcMotor;
 import trclib.motor.TrcMotor.PidParams;
+import trclib.pathdrive.TrcPathFollower;
 import trclib.pathdrive.TrcPose2d;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
@@ -617,6 +618,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     private TrcEvent driveTimerEvent = null;
     private final TrcTaskMgr.TaskObject odometryTaskObj;
     private final Stack<Odometry> referenceOdometryStack = new Stack<>();
+    // The path follower that started a path last, null if none. It may be done already.
+    private volatile TrcPathFollower activePathFollower = null;
     private DriveOrientation driveOrientation = DriveOrientation.Robot;
     private double fieldForwardHeading;
     // Field oriented driving uses the heading of the odometry without vision corrections, so what is "forward" for the
@@ -1722,6 +1725,63 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     {
         stop(null);
     }   //stop
+
+    /**
+     * This method must be called by a path follower before it starts a path. It checks the ownership for it, or
+     * acquires it if the caller specifies an owner that did not acquire it yet. Only one path follower can drive the
+     * robot, so the path being driven is canceled, also if it is one of the same path follower.
+     * <p>
+     * When the path is done or canceled, the path follower must stop the drive base first and then signal or cancel the
+     * returned event, not the one of the caller: it releases the ownership if it was acquired here, and then signals or
+     * cancels the event of the caller.
+     *
+     * @param owner specifies the owner ID to check if the caller has ownership of the drive base, can be null if the
+     *        caller is not ownership aware.
+     * @param completionEvent specifies the event of the caller to signal when the path is done, can be null if not
+     *        provided.
+     * @param pathFollower specifies the path follower that wants to start a path.
+     * @return event to signal when the path is done, null if the path may not be started because somebody else owns the
+     *         drive base.
+     */
+    public TrcEvent setActivePathFollower(String owner, TrcEvent completionEvent, TrcPathFollower pathFollower)
+    {
+        TrcEvent event = acquireOwnership(owner, completionEvent, tracer);
+
+        if (event != null || validateOwnership(owner))
+        {
+            cancelPathFollower(owner);
+            activePathFollower = pathFollower;
+            if (completionEvent != null)
+            {
+                completionEvent.clear();
+            }
+
+            if (event == null)
+            {
+                event = completionEvent != null? completionEvent: new TrcEvent(moduleName + ".pathDone");
+            }
+        }
+
+        return event;
+    }   //setActivePathFollower
+
+    /**
+     * This method cancels the path follower that is driving a path, if there is one. It is called with the other drive
+     * operations, e.g. at the end of a robot mode.
+     *
+     * @param owner specifies the owner ID to check if the caller has ownership of the drive base, can be null if the
+     *        caller is not ownership aware.
+     */
+    public void cancelPathFollower(String owner)
+    {
+        TrcPathFollower pathFollower = activePathFollower;
+
+        if (pathFollower != null)
+        {
+            // It does nothing if it is done already.
+            pathFollower.cancel(owner);
+        }
+    }   //cancelPathFollower
 
     /**
      * This method implements tank drive where leftPower controls the left motors and right power controls the right

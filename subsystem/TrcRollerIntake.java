@@ -252,7 +252,12 @@ public class TrcRollerIntake implements TrcExclusiveSubsystem
                         actionParams.intakeAction? intakeParams.intakeFinishDelay: intakeParams.ejectFinishDelay;
                     if (finishDelay > 0.0)
                     {
-                        timer.set(finishDelay, (ctxt, cancel)-> finishAction(!cancel));
+                        timer.set(
+                            finishDelay,
+                            (ctxt, timerCanceled)->
+                            {
+                                if (!timerCanceled) finishAction(true);
+                            });
                     }
                     else
                     {
@@ -430,7 +435,8 @@ public class TrcRollerIntake implements TrcExclusiveSubsystem
         tracer.traceDebug(
             instanceName, "owner=%s,delay=%.3f,power=%.3f,duration=%.3f,event=%s",
             owner, delay, power, duration, event);
-        TrcEvent releaseOwnershipEvent = acquireOwnership(owner, event, tracer);
+        // Running with constant power has no end, unless it has a duration.
+        TrcEvent releaseOwnershipEvent = acquireOwnership(owner, event, duration > 0.0, tracer);
         if (releaseOwnershipEvent != null) event = releaseOwnershipEvent;
 
         if (validateOwnership(owner))
@@ -716,12 +722,15 @@ public class TrcRollerIntake implements TrcExclusiveSubsystem
      * and can auto grab an object over and over again until the user calls this method to cancel the operation.
      *
      * @param context not used.
-     * @param canceled not used.
+     * @param canceled specifies true if the action was finished or replaced before the timeout.
      */
     private void actionTimedOut(Object context, boolean canceled)
     {
-        tracer.traceDebug(instanceName, "Auto action timed out.");
-        finishAction(false);
+        if (!canceled)
+        {
+            tracer.traceDebug(instanceName, "Auto action timed out.");
+            finishAction(false);
+        }
     }   //actionTimedOut
 
     /**
@@ -812,6 +821,11 @@ public class TrcRollerIntake implements TrcExclusiveSubsystem
         {
             // In case there is an existing auto operation still pending, cancel it first.
             finishAction(false);
+            // Canceling the previous operation also canceled the event if it is the same one.
+            if (completionEvent != null)
+            {
+                completionEvent.clear();
+            }
             actionParams = new ActionParams(intakeAction, owner, completionEvent, timeout);
             if (delay > 0.0)
             {

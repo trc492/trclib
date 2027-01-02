@@ -587,7 +587,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     private final TrcTimer timer;
     private TrcPerformanceTimer pidCtrlTaskPerformanceTimer = null;
     private boolean odometryEnabled = false;
-    private TrcEvent releaseOwnershipEvent = null;
     // Configurations for software simulation of motor controller features.
     private boolean softwarePidEnabled = false;
     private Double batteryNominalVoltage = null;
@@ -2129,11 +2128,6 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
         tracer.traceDebug(instanceName, "canelTask(releaseOwnership=%s)", releaseOwnership);
         if (releaseOwnership)
         {
-            if (releaseOwnershipEvent != null)
-            {
-                releaseOwnershipEvent.setCallback(null, null);
-                releaseOwnershipEvent = null;
-            }
             cancelExclusiveAccess();
         }
         timer.cancel();
@@ -2266,30 +2260,28 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     /**
      * This method is called when set motor power duration timer has expired. It will turn the motor off.
      *
-     * @param context specifies the timer object (not used).
+     * @param context specifies the TaskParams object.
      * @param canceled specifies true if duration timer was canceled.
      */
     private void durationExpiredCallback(Object context, boolean canceled)
     {
-        // The duration timer has expired, turn everything off and clean up.
-        TaskParams params = (TaskParams) context;
-
-        synchronized (params)
+        // If the timer was canceled, whoever did it took care of this operation. The motor may be running the next one
+        // already.
+        if (!canceled)
         {
-            params.duration = 0.0;
-            params.motorValue = 0.0;
-            setControllerMotorPower(0.0, true, true);
-            if (params.notifyEvent != null)
+            // The duration timer has expired, turn everything off and clean up.
+            TaskParams params = (TaskParams) context;
+
+            synchronized (params)
             {
-                if (canceled)
-                {
-                    params.notifyEvent.cancel();
-                }
-                else
+                params.duration = 0.0;
+                params.motorValue = 0.0;
+                setControllerMotorPower(0.0, true, true);
+                if (params.notifyEvent != null)
                 {
                     params.notifyEvent.signal();
+                    params.notifyEvent = null;
                 }
-                params.notifyEvent = null;
             }
         }
     }   //durationExpiredCallback
@@ -2395,13 +2387,20 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             completionEvent.clear();
         }
 
-        releaseOwnershipEvent = acquireOwnership(owner, completionEvent, tracer);
+        // Running with constant power has no end, unless it has a duration.
+        TrcEvent releaseOwnershipEvent = acquireOwnership(
+            owner, completionEvent, controlMode != ControlMode.Power || duration > 0.0, tracer);
         if (releaseOwnershipEvent != null) completionEvent = releaseOwnershipEvent;
 
         if (validateOwnership(owner))
         {
             // Cancel previous operation if there is one but keep the physical motor running for a smoother transition.
             cancelTask(false);
+            // Canceling the previous operation also canceled the event if it is the same one.
+            if (completionEvent != null)
+            {
+                completionEvent.clear();
+            }
             // Perform voltage compensation only on power control.
             // If motor controller supports voltage compensation, voltageCompensation will not change the value and
             // therefore a no-op.
@@ -2685,7 +2684,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             completionEvent.clear();
         }
 
-        releaseOwnershipEvent = acquireOwnership(owner, completionEvent, tracer);
+        TrcEvent releaseOwnershipEvent = acquireOwnership(owner, completionEvent, tracer);
         if (releaseOwnershipEvent != null) completionEvent = releaseOwnershipEvent;
 
         if (validateOwnership(owner))
@@ -2694,6 +2693,11 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             double currPos = getPosition();
             // Stop previous operation if there is one.
             cancelTask(false);
+            // Canceling the previous operation also canceled the event if it is the same one.
+            if (completionEvent != null)
+            {
+                completionEvent.clear();
+            }
             // Perform hardware limit switch check.
             // If motor controller supports hardware limit switches, both lowerLimitSwitch and upperLimitSwitch should
             // be null and therefore a no-op.
@@ -2729,6 +2733,11 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                 {
                     delayPositionExpiredCallback(taskParams, false);
                 }
+            }
+            else if (releaseOwnershipEvent != null)
+            {
+                // There is no move that would release the ownership.
+                releaseOwnershipEvent.cancel();
             }
         }
     }   //setPosition
@@ -4211,13 +4220,18 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             completionEvent.clear();
         }
 
-        releaseOwnershipEvent = acquireOwnership(owner, completionEvent, tracer);
+        TrcEvent releaseOwnershipEvent = acquireOwnership(owner, completionEvent, tracer);
         if (releaseOwnershipEvent != null) completionEvent = releaseOwnershipEvent;
 
         if (validateOwnership(owner))
         {
             // Stop previous operation if there is one.
             cancelTask(false);
+            // Canceling the previous operation also canceled the event if it is the same one.
+            if (completionEvent != null)
+            {
+                completionEvent.clear();
+            }
             synchronized (taskParams)
             {
                 if (nativeSoftLimits)

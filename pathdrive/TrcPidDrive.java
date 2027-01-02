@@ -101,6 +101,8 @@ public class TrcPidDrive
 //    private double stuckTimeout = 0.0;
     private TurnMode turnMode = TurnMode.IN_PLACE;
     private TrcEvent notifyEvent = null;
+    // Releases the ownership when PID drive is stopped, null if it was not acquired on behalf of the owner.
+    private TrcEvent releaseOwnershipEvent = null;
     private double expiredTime = 0.0;
     private double manualX = 0.0;
     private double manualY = 0.0;
@@ -520,6 +522,12 @@ public class TrcPidDrive
             turnError = turnPidCtrl.getError();
         }
 
+        if (notifyEvent != null)
+        {
+            // The new target replaces the previous one, which was not reached.
+            notifyEvent.cancel();
+        }
+
         if (event != null)
         {
             event.clear();
@@ -534,6 +542,28 @@ public class TrcPidDrive
 
         setTaskEnabled(true);
     }   //setTarget
+
+    /**
+     * This method checks the ownership of the drive base for a new target, or acquires it if the caller specifies an
+     * owner that did not acquire it yet. In this case it is released when PID drive is stopped: with holdTarget, this
+     * is when the caller cancels it, not when the target is reached.
+     *
+     * @param owner specifies the ID string of the caller requesting exclusive access.
+     * @return true if the owner may drive, false otherwise.
+     */
+    private boolean acquireDriveBase(String owner)
+    {
+        TrcEvent event = driveBase.acquireOwnership(owner, null, tracer);
+        boolean success = event != null || driveBase.validateOwnership(owner);
+
+        if (success)
+        {
+            releaseOwnershipEvent = event;
+            this.owner = owner;
+        }
+
+        return success;
+    }   //acquireDriveBase
 
     /**
      * This method sets the PID controlled drive referencing sensors as targets. It is sometimes useful to use sensors
@@ -571,9 +601,8 @@ public class TrcPidDrive
             throw new UnsupportedOperationException("SensorTarget cannot have noOscaillation mode ON.");
         }
 
-        if (driveBase.validateOwnership(owner))
+        if (acquireDriveBase(owner))
         {
-            this.owner = owner;
             setTarget(xTarget, yTarget, turnTarget, holdTarget, event, timeout);
         }
     }   //setSensorTarget
@@ -634,9 +663,8 @@ public class TrcPidDrive
         String owner, double xDelta, double yDelta, double turnDelta,
         boolean holdTarget, TrcEvent event, double timeout)
     {
-        if (driveBase.validateOwnership(owner))
+        if (acquireDriveBase(owner))
         {
-            this.owner = owner;
             // adding relative X, Y and turn targets to the absolute target pose.
             TrcPose2d newAbsTargetPose = absTargetPose.addRelativePose(new TrcPose2d(xDelta, yDelta, turnDelta));
             double xTarget, yTarget, turnTarget;
@@ -895,10 +923,8 @@ public class TrcPidDrive
     public synchronized void setAbsoluteTarget(
         String owner, double absX, double absY, double absHeading, boolean holdTarget, TrcEvent event, double timeout)
     {
-        if (driveBase.validateOwnership(owner))
+        if (acquireDriveBase(owner))
         {
-            this.owner = owner;
-
             TrcPose2d newTargetPose = new TrcPose2d(absX, absY, absHeading);
             TrcPose2d currRobotPose = driveBase.getFieldPosition();
             //
@@ -1327,7 +1353,12 @@ public class TrcPidDrive
         turnOnly = false;
         maintainHeading = false;
         canceled = false;
-        owner = null;
+
+        if (releaseOwnershipEvent != null)
+        {
+            releaseOwnershipEvent.signal();
+            releaseOwnershipEvent = null;
+        }
     }   //stopPid
 
     /**

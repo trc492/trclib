@@ -59,7 +59,7 @@ import trclib.timer.TrcTimer;
  * unnecessarily complicated, in my view. Additionally, it does point injection instead of interpolation, and path
  * smoothing, which we don't do, since a nonzero lookahead radius will naturally smooth it anyway.
  */
-public class TrcPurePursuitDrive
+public class TrcPurePursuitDrive implements TrcPathFollower
 {
     private static final boolean applySquidOnVel = false;
 
@@ -972,15 +972,10 @@ public class TrcPurePursuitDrive
             throw new IllegalArgumentException("Path cannot be null or empty!");
         }
 
-        if (driveBase.validateOwnership(params.owner))
-        {
-            if (isActive())
-            {
-                // We successfully validated the ownership but PurePursuit was active. It means somebody was doing
-                // PurePursuitDrive with no ownership. Let's cancel it before we take over.
-                cancelPath();
-            }
+        TrcEvent event = driveBase.setActivePathFollower(params.owner, params.completionEvent, this);
 
+        if (event != null)
+        {
             referencePose = driveBase.getFieldPosition();
             path = params.path;
             if (path == null)
@@ -1002,11 +997,7 @@ public class TrcPurePursuitDrive
             }
 
             owner = params.owner;
-            onFinishedEvent = params.completionEvent;
-            if (onFinishedEvent != null)
-            {
-                onFinishedEvent.clear();
-            }
+            onFinishedEvent = event;
             waypointCallback = params.waypointCallback;
             if (waypointCallback != null)
             {
@@ -1039,11 +1030,33 @@ public class TrcPurePursuitDrive
         }
     }   //start
 
+    //
+    // Implements TrcPathFollower interface.
+    //
+
+    /**
+     * This method starts driving a path with the default motion profile and output limits. Use start for anything else.
+     *
+     * @param owner specifies the owner ID to check if the caller has ownership of the drive base, can be null if the
+     *        caller is not ownership aware.
+     * @param completionEvent specifies the event to signal when the path is done or the timeout expired, can be null
+     *        if not provided.
+     * @param timeout specifies the maximum time for the path in seconds, 0.0 for no timeout.
+     * @param poses specifies the field poses to go through.
+     */
+    @Override
+    public void startPath(String owner, TrcEvent completionEvent, double timeout, TrcPose2d... poses)
+    {
+        start(new PathParams()
+            .setOwner(owner).setCompletionEvent(completionEvent).setTimeout(timeout).setPath(false, poses));
+    }   //startPath
+
     /**
      * Checks if the robot is currently following a path.
      *
      * @return True if the pure pursuit controller is active, false otherwise.
      */
+    @Override
     public synchronized boolean isActive()
     {
         return driveTaskObj.isRegistered();
@@ -1055,6 +1068,7 @@ public class TrcPurePursuitDrive
      *
      * @param owner specifies the ID string of the caller requesting exclusive access.
      */
+    @Override
     public synchronized void cancel(String owner)
     {
         if (isActive() && driveBase.validateOwnership(owner))

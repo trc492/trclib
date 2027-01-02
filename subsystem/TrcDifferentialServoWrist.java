@@ -277,8 +277,9 @@ public class TrcDifferentialServoWrist implements TrcExclusiveSubsystem
             if (!completed)
             {
                 timer.cancel();
-                servo1.cancel(actionParams.owner);
-                servo2.cancel(actionParams.owner);
+                // The wrist drives the servos without an owner.
+                servo1.cancel();
+                servo2.cancel();
             }
 
             if (actionParams.event != null)
@@ -432,12 +433,15 @@ public class TrcDifferentialServoWrist implements TrcExclusiveSubsystem
      * the way for the caller to wait for completion. Therefore, a timeout here means the operation has completed.
      *
      * @param context not used.
-     * @param canceled not used.
+     * @param canceled specifies true if the operation was canceled or replaced before it was done.
      */
     private void actionTimedOut(Object context, boolean canceled)
     {
-        tracer.traceDebug(instanceName, "actionParams=%s", actionParams);
-        finish(true);
+        tracer.traceDebug(instanceName, "canceled=%s, actionParams=%s", canceled, actionParams);
+        if (!canceled)
+        {
+            finish(true);
+        }
     }   //actionTimedOut
 
     /**
@@ -550,6 +554,13 @@ public class TrcDifferentialServoWrist implements TrcExclusiveSubsystem
         //
         if (validateOwnership(owner))
         {
+            // Cancel previous operation if there is one.
+            finish(false);
+            // Canceling the previous operation also canceled the event if it is the same one.
+            if (completionEvent != null)
+            {
+                completionEvent.clear();
+            }
             actionParams = new ActionParams(Operation.SetPosition, owner, tiltPos, rotatePos, completionEvent, timeout);
             if (delay > 0.0)
             {

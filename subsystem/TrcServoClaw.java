@@ -364,12 +364,15 @@ public class TrcServoClaw implements TrcExclusiveSubsystem
      * and can auto grab an object over and over again until the user cancels the operation.
      *
      * @param context not used.
-     * @param canceled not used.
+     * @param canceled specifies true if the action was finished or replaced before the timeout.
      */
     private void actionTimedOut(Object context, boolean canceled)
     {
-        tracer.traceDebug(instanceName, "Auto action timed out.");
-        finishAction(hasObject());
+        if (!canceled)
+        {
+            tracer.traceDebug(instanceName, "Auto action timed out.");
+            finishAction(hasObject());
+        }
     }   //actionTimedOut
 
     /**
@@ -523,6 +526,11 @@ public class TrcServoClaw implements TrcExclusiveSubsystem
         {
             // In case there is an existing auto operation still pending, cancel it first.
             finishAction(false);
+            // Canceling the previous operation also canceled the event if it is the same one.
+            if (event != null)
+            {
+                event.clear();
+            }
             // If there is a triggerCallback, set it up to callback on the same thread of this caller.
             TrcEvent callbackEvent = null;
             if (triggerCallback != null)
