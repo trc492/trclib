@@ -132,9 +132,11 @@ public interface TrcExclusiveSubsystem
 
         if (owner != null)
         {
+            boolean takingOver = hasOwnership(owner);
+
             releaseOwnershipEvent = TrcOwnershipMgr.getInstance().acquireOwnershipForOperation(
                 owner, this, completionEvent, takeOver);
-            if (releaseOwnershipEvent != null && msgTracer != null)
+            if (releaseOwnershipEvent != null && !takingOver && msgTracer != null)
             {
                 msgTracer.traceInfo(this.toString(), "Acquired ownership on behalf of " + owner);
             }
