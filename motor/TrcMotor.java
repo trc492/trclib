@@ -493,17 +493,25 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
      * linear load. However, a generic PID controller doesn't understand the actuator and has no way to come up
      * with the compensation. Therefore, it is up to the user of the TrcMotor to provide this interface for
      * computing the output compensation.
+     * <p>
+     * It also works with the motor controller's own position and velocity PID control if the motor controller supports
+     * feedforward (e.g. TalonFX, SPARK MAX): the compensation is sent to it together with the target, and the motor
+     * controller adds it to its PID output all the time. It is only sent again when it has changed.
+     * </p>
      */
     public interface PowerCompensation
     {
         /**
-         * This method is called to compute the power compensation to counteract the varying non-linear load.
+         * This method is called to compute the power compensation to counteract the varying non-linear load. If the
+         * compensation depends on the direction, use the sign of the motor velocity (the way it is moving) or of the
+         * PID target minus the motor position (the way it has to go). Don't use the motor power for that: it changes
+         * sign when the motor slows down and it includes the last compensation.
          *
          * @param motor specifies the motor object the compensation is for.
-         * @param currPower specifies the calculated motor power before compensation.
-         * @return compensation value of the actuator.
+         * @return compensation value of the actuator: in motor power with software PID control. With the motor
+         *         controller's own PID control, in volts if voltage compensation is enabled, in motor power otherwise.
          */
-        double getCompensation(TrcMotor motor, double currPower);
+        double getCompensation(TrcMotor motor);
 
     }   //interface PowerCompensation
 
@@ -1864,16 +1872,25 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
      * This method checks which PID Power Compensation callback to use for close-loop control.
      *
      * @param controlMode specifies the control mode.
-     * @param useSoftwarePid specifies true to use software PID control, false otherwise.
      * @return the Power Compensation callback to used for close-loop control.
      */
-    private PowerCompensation powerCompToUse(ControlMode controlMode, boolean useSoftwarePid)
+    private PowerCompensation powerCompToUse(ControlMode controlMode)
     {
-        return !useSoftwarePid? null:
-               controlMode == ControlMode.Velocity? velPowerComp:
+        return controlMode == ControlMode.Velocity? velPowerComp:
                controlMode == ControlMode.Position? posPowerComp:
                controlMode == ControlMode.Current? currentPowerComp: null;
     }   //powerCompToUse
+
+    /**
+     * This method calls the Power Compensation callback for the motor controller's own PID control.
+     *
+     * @param powerComp specifies the callback, can be null if there is none.
+     * @return feedforward to send to the motor controller with the target, 0.0 without a callback.
+     */
+    private double getNativeFeedforward(PowerCompensation powerComp)
+    {
+        return powerComp != null? powerComp.getCompensation(this): 0.0;
+    }   //getNativeFeedforward
 
     /**
      * This method sets the motor control mode and initializes ActionParams appropriately for the control mode.
@@ -1899,7 +1916,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             taskParams.currControlMode = controlMode;
             taskParams.softwarePidCtrl = pidCtrlToUse(controlMode, useSoftwarePid);
             taskParams.softwarePidTolerance = pidToleranceToUse(controlMode, useSoftwarePid);
-            taskParams.powerComp = powerCompToUse(controlMode, useSoftwarePid);
+            taskParams.powerComp = powerCompToUse(controlMode);
         }
     }   //setMotorControlMode
 
@@ -2216,9 +2233,8 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                         }
                         else
                         {
-                            double feedforward = params.powerComp != null?
-                                params.powerComp.getCompensation(this, params.motorValue): 0.0;
-                            setControllerMotorVelocity(params.motorValue, feedforward, true);
+                            setControllerMotorVelocity(
+                                params.motorValue, getNativeFeedforward(params.powerComp), true);
                         }
                         break;
 
@@ -2324,7 +2340,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
             taskParams.setToControlMode = controlMode;
             taskParams.softwarePidCtrl = pidCtrlToUse(controlMode, softwarePidEnabled);
             taskParams.softwarePidTolerance = pidToleranceToUse(controlMode, softwarePidEnabled);
-            taskParams.powerComp = powerCompToUse(controlMode, softwarePidEnabled);
+            taskParams.powerComp = powerCompToUse(controlMode);
             taskParams.motorValue = motorValue;
             taskParams.duration = duration;
             taskParams.notifyEvent = completionEvent;
@@ -2636,9 +2652,8 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                 }
                 else
                 {
-                    double feedforward =
-                        params.powerComp != null? params.powerComp.getCompensation(this, params.motorValue): 0.0;
-                    setControllerMotorPosition(params.motorValue, params.powerLimit, feedforward, true);
+                    setControllerMotorPosition(
+                        params.motorValue, params.powerLimit, getNativeFeedforward(params.powerComp), true);
                 }
             }
         }
@@ -3230,16 +3245,14 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     }   //isVelocityOnTarget
 
     /**
-     * This method sets the power compensation callback of the motor's velocity PID controller.
+     * This method sets the power compensation callback of the motor's velocity PID controller. It works with both
+     * software PID control and the motor controller's own PID control (see PowerCompensation for the unit).
      *
      * @param powerComp specifies the power compensation callback.
      */
     public void setVelocityPidPowerComp(PowerCompensation powerComp)
     {
-        if (softwarePidEnabled)
-        {
-            velPowerComp = powerComp;
-        }
+        velPowerComp = powerComp;
     }   //setVelocityPidPowerComp
 
     /**
@@ -3410,16 +3423,14 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     }   //isPositionOnTarget
 
     /**
-     * This method sets the power compensation callback of the motor's position PID controller.
+     * This method sets the power compensation callback of the motor's position PID controller. It works with both
+     * software PID control and the motor controller's own PID control (see PowerCompensation for the unit).
      *
      * @param powerComp specifies the power compensation callback.
      */
     public void setPositionPidPowerComp(PowerCompensation powerComp)
     {
-        if (softwarePidEnabled)
-        {
-            posPowerComp = powerComp;
-        }
+        posPowerComp = powerComp;
     }   //setPositionPidPowerComp
 
     /**
@@ -3586,16 +3597,14 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
     }   //isCurrentOnTarget
 
     /**
-     * This method sets the power compensation callback of the motor's current PID controller.
+     * This method sets the power compensation callback of the motor's current PID controller. It is only used by
+     * software PID control.
      *
      * @param powerComp specifies the power compensation callback.
      */
     public void setCurrentPidPowerComp(PowerCompensation powerComp)
     {
-        if (softwarePidEnabled)
-        {
-            currentPowerComp = powerComp;
-        }
+        currentPowerComp = powerComp;
     }   //setCurrentPidPowerComp
 
     /**
@@ -3905,7 +3914,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                                 TrcUtil.clipRange(pidPower, taskParams.powerLimit): pidPower;
                             double power = taskParams.powerComp != null?
                                 TrcUtil.clipRange(
-                                    limitedPower + taskParams.powerComp.getCompensation(this, limitedPower)):
+                                    limitedPower + taskParams.powerComp.getCompensation(this)):
                                 limitedPower;
                             tracer.traceDebug(
                                 instanceName,
@@ -3941,8 +3950,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                                 // Set the same target position but change powerLimit and powerComp if necessary.
                                 // If powerLimit and powerComp did not change from last time,
                                 // setControllerMotorPosition is a no-op.
-                                double powerComp = taskParams.powerComp != null?
-                                        taskParams.powerComp.getCompensation(this, currMotorPower): 0.0;
+                                double powerComp = getNativeFeedforward(taskParams.powerComp);
                                 setControllerMotorPosition(controllerPosition, taskParams.powerLimit, powerComp, true);
                                 tracer.traceDebug(
                                     instanceName,
@@ -3954,8 +3962,7 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                                 // Set the same target velocity but change powerComp if necessary.
                                 // If powerComp did not change from last time, setControllerMotorVelocity is a
                                 // no-op.
-                                double powerComp = taskParams.powerComp != null?
-                                        taskParams.powerComp.getCompensation(this, currMotorPower): 0.0;
+                                double powerComp = getNativeFeedforward(taskParams.powerComp);
                                 setControllerMotorVelocity(controllerVelocity, powerComp, true);
                                 tracer.traceDebug(
                                     instanceName, "VelocityControl: vel=%f, powerComp=%f, onTarget=%s",

@@ -554,7 +554,8 @@ public class TrcSimMotor extends TrcMotor
                 voltage =
                     calculatePid(velocityGains, targetVelocity - velocity, targetAcceleration - acceleration)*
                     pidToVoltage +
-                    calculateFeedForward(velocityGains, targetVelocity, targetAcceleration)*ffToVoltage;
+                    calculateFeedForward(
+                        velocityGains, targetVelocity, targetVelocity, targetAcceleration)*ffToVoltage;
                 break;
 
             case Position:
@@ -580,9 +581,14 @@ public class TrcSimMotor extends TrcMotor
                         (positionError - prevPositionError)/TrcSimulator.STEP_TIME:
                         velocitySetPoint - mechanism.getMotorVelocity();
                 prevPositionError = positionError;
+                // Our TalonFX class makes kS follow the position error if there is no motion profile.
+                double staticDirection =
+                    controllerType == ControllerType.SparkMax || motionProfile != null?
+                        velocitySetPoint: positionError;
                 voltage =
                     calculatePid(positionGains, positionError, errorRate)*pidToVoltage +
-                    calculateFeedForward(positionGains, velocitySetPoint, accelerationSetPoint)*ffToVoltage;
+                    calculateFeedForward(
+                        positionGains, staticDirection, velocitySetPoint, accelerationSetPoint)*ffToVoltage;
                 break;
 
             case Current:
@@ -625,13 +631,15 @@ public class TrcSimMotor extends TrcMotor
      * This method calculates the FeedForward.
      *
      * @param gains specifies the FeedForward coefficients.
+     * @param staticDirection specifies a value with the sign of the direction of kS.
      * @param velocitySetPoint specifies the velocity set point.
      * @param accelerationSetPoint specifies the acceleration set point.
      * @return output in volts or as motor power, whatever the coefficients are for.
      */
-    private double calculateFeedForward(Gains gains, double velocitySetPoint, double accelerationSetPoint)
+    private double calculateFeedForward(
+        Gains gains, double staticDirection, double velocitySetPoint, double accelerationSetPoint)
     {
-        return gains.ff.kS*Math.signum(velocitySetPoint) + gains.ff.kV*velocitySetPoint +
+        return gains.ff.kS*Math.signum(staticDirection) + gains.ff.kV*velocitySetPoint +
                gains.ff.kA*accelerationSetPoint + requestFeedForward;
     }   //calculateFeedForward
 
