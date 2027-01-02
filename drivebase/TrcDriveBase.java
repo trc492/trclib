@@ -40,6 +40,7 @@ import trclib.dataprocessor.TrcUtil;
 import trclib.motor.TrcMotor;
 import trclib.motor.TrcMotor.PidParams;
 import trclib.pathdrive.TrcPathFollower;
+import trclib.pathdrive.TrcPidDrive;
 import trclib.pathdrive.TrcPose2d;
 import trclib.robotcore.TrcDbgTrace;
 import trclib.robotcore.TrcEvent;
@@ -620,6 +621,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     private final Stack<Odometry> referenceOdometryStack = new Stack<>();
     // The path follower that started a path last, null if none. It may be done already.
     private volatile TrcPathFollower activePathFollower = null;
+    // The PID drive that was started last, null if none. It may be done already.
+    private volatile TrcPidDrive activePidDrive = null;
     private DriveOrientation driveOrientation = DriveOrientation.Robot;
     private double fieldForwardHeading;
     // Field oriented driving uses the heading of the odometry without vision corrections, so what is "forward" for the
@@ -1729,7 +1732,8 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
     /**
      * This method must be called by a path follower before it starts a path. It checks the ownership for it, or
      * acquires it if the caller specifies an owner that did not acquire it yet. Only one path follower can drive the
-     * robot, so the path being driven is canceled, also if it is one of the same path follower.
+     * robot, so the path being driven is canceled, also if it is one of the same path follower. An active PID drive is
+     * canceled too.
      * <p>
      * When the path is done or canceled, the path follower must stop the drive base first and then signal or cancel the
      * returned event, not the one of the caller: it releases the ownership if it was acquired here, and then signals or
@@ -1749,6 +1753,13 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
 
         if (event != null || validateOwnership(owner))
         {
+            TrcPidDrive pidDrive = activePidDrive;
+
+            if (pidDrive != null)
+            {
+                // It does nothing if it is done already.
+                pidDrive.cancel(owner);
+            }
             cancelPathFollower(owner);
             activePathFollower = pathFollower;
             if (completionEvent != null)
@@ -1764,6 +1775,19 @@ public abstract class TrcDriveBase implements TrcExclusiveSubsystem
 
         return event;
     }   //setActivePathFollower
+
+    /**
+     * This method is called by PID drive when it starts. It cancels the path being driven, if there is one, so only
+     * one of them drives the robot.
+     *
+     * @param owner specifies the owner ID that started PID drive, can be null if the caller is not ownership aware.
+     * @param pidDrive specifies the PID drive.
+     */
+    public void setActivePidDrive(String owner, TrcPidDrive pidDrive)
+    {
+        cancelPathFollower(owner);
+        activePidDrive = pidDrive;
+    }   //setActivePidDrive
 
     /**
      * This method cancels the path follower that is driving a path, if there is one. It is called with the other drive

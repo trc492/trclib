@@ -1064,13 +1064,20 @@ public class TrcShooter implements TrcExclusiveSubsystem
 
         if (validateOwnership(owner))
         {
-            if (event != null)
-            {
-                event.clear();
-            }
-
             synchronized (shooterState)
             {
+                // This operation replaces the previous one if there is one.
+                aimTimer.cancel();
+                shootTimer.cancel();
+                if (completionEvent != null)
+                {
+                    completionEvent.cancel();
+                }
+
+                if (event != null)
+                {
+                    event.clear();
+                }
                 this.completionEvent = event;
                 this.shootOp = shootOp;
                 this.shootContext = shootContext;
@@ -1300,16 +1307,19 @@ public class TrcShooter implements TrcExclusiveSubsystem
      * This method is called if the shooter operation has timed out.
      *
      * @param context specifies true for shoot off timeout, false for operation timeout.
-     * @param canceled not used.
+     * @param canceled specifies true if the operation was finished or replaced before the timeout.
      */
     private void timedOut(Object context, boolean canceled)
     {
-        Boolean completion = (Boolean) context;
-        tracer.traceInfo(instanceName, "Timed out: completion=" + completion);
-        // Either the operation was timed out or there was a shootOffDelay.
-        // Either way, we will turn off the shoot motor.
-        stopShootMotors();
-        finish(completion);
+        if (!canceled)
+        {
+            Boolean completion = (Boolean) context;
+            tracer.traceInfo(instanceName, "Timed out: completion=" + completion);
+            // Either the operation was timed out or there was a shootOffDelay.
+            // Either way, we will turn off the shoot motor.
+            stopShootMotors();
+            finish(completion);
+        }
     }   //timedOut
 
     //

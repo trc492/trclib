@@ -2734,10 +2734,13 @@ public abstract class TrcMotor implements TrcMotorController, TrcExclusiveSubsys
                     delayPositionExpiredCallback(taskParams, false);
                 }
             }
-            else if (releaseOwnershipEvent != null)
+            else
             {
-                // There is no move that would release the ownership.
-                releaseOwnershipEvent.cancel();
+                tracer.traceWarn(instanceName, "Move to %f refused: the motor is at a limit or beyond.", position);
+                if (completionEvent != null)
+                {
+                    completionEvent.cancel();
+                }
             }
         }
     }   //setPosition

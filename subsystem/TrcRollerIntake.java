@@ -660,7 +660,7 @@ public class TrcRollerIntake implements TrcExclusiveSubsystem
      */
     public void eject()
     {
-        eject(null, 0.0, intakeParams.intakePower, 0.0, null);
+        eject(null, 0.0, intakeParams.ejectPower, 0.0, null);
     }   //eject
 
     //

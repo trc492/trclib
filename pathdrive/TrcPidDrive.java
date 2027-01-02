@@ -560,6 +560,7 @@ public class TrcPidDrive
         {
             releaseOwnershipEvent = event;
             this.owner = owner;
+            driveBase.setActivePidDrive(owner, this);
         }
 
         return success;
@@ -1243,6 +1244,7 @@ public class TrcPidDrive
 
             if (yPidCtrl != null)
             {
+                driveBase.setActivePidDrive(owner, this);
                 manualX = xPower;
                 manualY = yPower;
                 if (turnPidCtrl != null)
